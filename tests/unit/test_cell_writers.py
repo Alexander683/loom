@@ -173,50 +173,27 @@ def test_a_grants_row_as_newer_servers_write_it() -> None:
     ]
     assert cell_catalog.resolve_grants("u", rows, []) == [
         Grant("REMOTE"),
-        Grant("URL", write_only=True),
+        Grant("URL"),
         Grant("INSERT", "lo*"),
     ]
 
 
-def _source_row(access: str, source: str = "", *, revoked: int = 0) -> dict[str, Any]:
-    return {
-        "user_name": "u",
-        "access_type": access,
-        "access_object": source,
-        "database": None,
-        "is_partial_revoke": revoked,
-    }
-
-
-@pytest.mark.parametrize(
-    ("rows", "problem"),
-    [
-        # `system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object.
-        ([_source_row("READ"), _source_row("WRITE")], ""),
-        ([_source_row("WRITE")], "READ ON REMOTE"),
-        ([_source_row("WRITE", "REMOTE")], "READ ON REMOTE"),
-        (
-            [_source_row("READ"), _source_row("READ", "REMOTE", revoked=1)],
-            "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)",
-        ),
-        # A revoke of the write half leaves every source readable.
-        (
-            [_source_row("READ"), _source_row("WRITE"), _source_row("WRITE", "REMOTE", revoked=1)],
-            "",
-        ),
-    ],
-)
-def test_attach_reads_its_cluster_through_a_grant_of_every_source(
-    rows: list[dict[str, Any]], problem: str
-) -> None:
+def test_a_grant_of_every_source_lets_attach_read_its_cluster() -> None:
+    """`system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object; a
+    revoke of the one source attach reads through still narrows it."""
+    rows: list[dict[str, Any]] = [
+        {"user_name": "u", "access_type": access, "access_object": "", "database": None}
+        for access in ("READ", "WRITE")
+    ]
     grants = cell_catalog.resolve_grants("u", rows, [])
-    found = [p for p in cell_catalog.own_problems(grants, TWO, DBS) if "REMOTE" in p]
-    assert found == ([problem] if problem else [])
-
-
-def test_a_user_that_only_writes_through_a_source_is_a_writer() -> None:
-    grants = cell_catalog.resolve_grants("u", [_source_row("WRITE", "REMOTE")], [])
-    assert writer_reason(grants, DBS) == "holds REMOTE on *.*"
+    assert "READ ON REMOTE" not in cell_catalog.own_problems(grants, TWO, DBS)
+    write_only = cell_catalog.resolve_grants("u", rows[1:], [])
+    assert "READ ON REMOTE" in cell_catalog.own_problems(write_only, TWO, DBS)
+    rows.append({**rows[0], "access_object": "REMOTE", "is_partial_revoke": 1})
+    narrowed = cell_catalog.resolve_grants("u", rows, [])
+    assert "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)" in cell_catalog.own_problems(
+        narrowed, TWO, DBS
+    )
 
 
 def test_attachs_own_sessions_have_only_its_default_roles() -> None:

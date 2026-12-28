@@ -44,16 +44,13 @@ _IMPLIED_BY: dict[str, tuple[str, ...]] = {
 class Grant:
     """One privilege a user holds: `database` None for a global grant, `table` None for the
     whole database; a `database` ending in `*` is a prefix grant. `revoked` marks a partial
-    revoke, which narrows a grant: no grant counts it, and attach's own user refuses one.
-    `write_only` marks a `system.grants` row of `WRITE ON <source>`, whose access is the
-    source: it reads nothing. `SHOW GRANTS` prints it as it prints `READ ON <source>`."""
+    revoke, which narrows a grant: no grant counts it, and attach's own user refuses one."""
 
     access: str
     database: str | None = None
     table: str | None = None
     grant_option: bool = False
     revoked: bool = False
-    write_only: bool = False
 
     def covers(self, database: str | None) -> bool:
         """Whether this grant reaches all of `database` (None: every database)."""
@@ -76,10 +73,7 @@ def _db_match(grant: Grant, database: str) -> bool:
 def holds(grants: Iterable[Grant], access: str, database: str | None = None) -> bool:
     """Whether `grants` give `access` on all of `database` (None: globally)."""
     wanted = {access, *_IMPLIED_BY.get(access, ())}
-    return any(
-        g.access in wanted and g.covers(database) and not (g.revoked or g.write_only)
-        for g in grants
-    )
+    return any(g.access in wanted and g.covers(database) and not g.revoked for g in grants)
 
 
 def narrowing(grants: Iterable[Grant], access: str, database: str | None = None) -> list[Grant]:
@@ -90,7 +84,6 @@ def narrowing(grants: Iterable[Grant], access: str, database: str | None = None)
         g
         for g in grants
         if g.revoked
-        and not g.write_only
         and g.access in wanted
         and (database is None or g.database is None or _db_match(g, database))
     ]
@@ -192,9 +185,7 @@ def _row_grant(r: Mapping[str, Any]) -> Grant:
     `REMOTE` there, read as `REMOTE` (as `SHOW GRANTS` prints it), and a wildcard database
     as a prefix."""
     access = str(r["access_type"])
-    of_source = access in ("READ", "WRITE") and bool(r.get("access_object"))
-    write_only = of_source and access == "WRITE"
-    if of_source:
+    if access in ("READ", "WRITE") and r.get("access_object"):
         access = str(r["access_object"])
     database = None if r.get("database") is None else str(r["database"])
     if database is not None and r.get("is_wildcard") and not database.endswith("*"):
@@ -205,7 +196,6 @@ def _row_grant(r: Mapping[str, Any]) -> Grant:
         None if r.get("table") is None else str(r["table"]),
         bool(r.get("grant_option")),
         bool(r.get("is_partial_revoke")),
-        write_only,
     )
 
 
@@ -299,12 +289,19 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
     with query_tag(TAG):
         if lacking := await first_refusals(ch, topology):
             raise Refused(lacking)
-        rows = await ch.query_all(
-            "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
-            "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
-            f"GROUP BY h {CLUSTER_SQL}",
-            {"c": topology.cluster},
-        )
+        try:
+            rows = await ch.query_all(
+                "SELECT hostName() AS h, groupArrayIf(host_name, is_local) AS names "
+                "FROM clusterAllReplicas({c:String}, system.clusters) WHERE cluster = {c:String} "
+                f"GROUP BY h {CLUSTER_SQL}",
+                {"c": topology.cluster},
+            )
+        except Exception as e:  # only a refused read is judged here; the rest pass on
+            if error_code(e) != _ACCESS_DENIED:
+                raise
+            # `SHOW GRANTS` prints a grant of a source's write half alone as it prints a
+            # read, so only this read tells them apart.
+            raise Refused([_unreadable(await _own_user(ch), e)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}
@@ -379,12 +376,16 @@ async def own_refusals(
     except Exception as e:  # only a refused read is judged here; the rest pass to the caller
         if error_code(e) != _ACCESS_DENIED:
             raise
-        reason = (
-            f"attach's own user cannot read what the checks read ({error_line(e)}); a grant "
-            "held only through a role that is not a default role does not reach its sessions"
-        )
-        return [Refusal(f"user {own}", reason)], {}
+        return [_unreadable(own, e)], {}
     return out, per_user
+
+
+def _unreadable(own: str, denied: Exception) -> Refusal:
+    return Refusal(
+        f"user {own}",
+        f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
+        "held only through a role that is not a default role does not reach its sessions",
+    )
 
 
 async def _row_policies(
