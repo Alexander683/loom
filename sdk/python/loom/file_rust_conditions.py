@@ -112,6 +112,28 @@ def can_check(catalog: FileCatalog, query: str) -> bool:
     return bool(request(catalog, query) and _parser() is not None)
 
 
+def _standard_type(module: str, name: str) -> str:
+    return rf"(?:(?:::)?(?:(?:std|core)::)?{module}::)?{name}"
+
+
+_ONCE = _standard_type("ops", "FnOnce")
+_OPTION = re.compile(_standard_type("option", "Option") + r"<\w+>")
+_DEBUG = re.compile(_standard_type("fmt", "Debug"))
+_FORMATTER = re.compile(_standard_type("fmt", "Formatter") + r"(?:<'\w+>)?")
+_LINT = re.compile(r"#\s*\[\s*(?:allow|warn|deny|forbid|expect)\s*\(")
+
+
+def _declarations(parent: Node) -> Iterator[Node]:
+    # Trust just the lint prefix, preserving whitespace. Any other attribute
+    # on that declaration can still suppress or redirect it.
+    prefixes = {
+        lint[0]
+        for node in parent.named_children
+        if node.type == "attribute_item" and (lint := _LINT.match(_text(node)))
+    }
+    return _items(parent, trusted=(*_INERT, *prefixes))
+
+
 def _calls(node: Node, name: str) -> bool:
     return (
         node.type == "call_expression"
@@ -137,7 +159,7 @@ def _lazy(fn: Node, steps: list[Node]) -> bool:
         return False
     name, kind = _text(pattern), _text(ty)
     if not any(
-        re.match(rf"{kind}\s*:\s*FnOnce\s*\(\s*\)\s*->\s*\w+", _text(bound))
+        re.match(rf"{kind}\s*:\s*{_ONCE}\s*\(\s*\)\s*->\s*\w+", _text(bound))
         for clause in fn.named_children
         if clause.type in {"type_parameters", "where_clause"}
         for bound in _items(clause, trusted=())
@@ -267,9 +289,7 @@ def _formatter(fn: Node) -> str:
         or not ty
         or ty.type != "reference_type"
         or not any(n.type == "mutable_specifier" for n in ty.named_children)
-        or not re.fullmatch(
-            r"(?:fmt::)?Formatter(?:<'\w+>)?", _text(ty.child_by_field_name("type"))
-        )
+        or not _FORMATTER.fullmatch(_code(ty.child_by_field_name("type")))
     ):
         return ""
     return stream
@@ -337,7 +357,7 @@ def _numbered(fn: Node, steps: list[Node]) -> str:
 
 
 def _conditions(root: Node) -> Iterator[tuple[str, str, Node]]:
-    for impl in _items(root, trusted=_INERT):
+    for impl in _declarations(root):
         if (
             impl.type != "impl_item"
             or not (body := impl.child_by_field_name("body"))
@@ -345,18 +365,17 @@ def _conditions(root: Node) -> Iterator[tuple[str, str, Node]]:
         ):
             continue
         ty = _code(impl.child_by_field_name("type"))
-        owner = ty.partition("<")[0]
-        for fn in _items(body, trusted=_INERT):
+        owner = ty.partition("<")[0].rsplit("::", 1)[-1]
+        for fn in _declarations(body):
             if fn.type != "function_item" or fn.end_byte - fn.start_byte > 8192:
                 continue
             steps = _steps(fn.child_by_field_name("body"))
-            if re.fullmatch(r"Option<\w+>", ty) and _lazy(fn, steps):
+            if _OPTION.fullmatch(ty) and _lazy(fn, steps):
                 yield "missing", owner, fn
             if item := _numbered(fn, steps):
                 yield "number:" + item, owner, fn
-                if (
-                    "debug" in _text(fn.child_by_field_name("name")).split("_")
-                    or _text(impl.child_by_field_name("trait")) == "Debug"
+                if "debug" in _text(fn.child_by_field_name("name")).split("_") or _DEBUG.fullmatch(
+                    _code(impl.child_by_field_name("trait"))
                 ):
                     yield "debug:" + item, owner, fn
 
@@ -368,7 +387,7 @@ def _modules(library: Node, sources: Mapping[str, str]) -> list[tuple[str, str, 
     modules = [(_LIB, "crate::", library)]
     names: set[str] = set()
     remaining = _BUDGET - library.end_byte
-    for item in _items(library, trusted=_INERT):
+    for item in _declarations(library):
         if item.type != "mod_item":
             continue
         name = _text(item.child_by_field_name("name"))

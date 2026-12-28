@@ -382,6 +382,78 @@ def test_disabled_inline_modules_do_not_supply_active_methods(guard: str) -> Non
     assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == (_BIND,)
 
 
+@pytest.mark.parametrize(("query", "path"), [(_LAZY, _BIND), (_ROWS, _DRAW)])
+@pytest.mark.parametrize("level", ["module", "impl", "method"])
+@pytest.mark.parametrize("lint", ["allow", "warn", "deny", "forbid", "expect"])
+def test_a_lint_cannot_hide_a_competing_implementation(
+    query: str, path: str, level: str, lint: str
+) -> None:
+    files = _FILES.copy()
+    source = (
+        files[path].replace("Admit", "Other").replace("admit", "other").replace("Board", "Panel")
+    )
+    attr = f"#[{lint}(dead_code)]\n"
+    files[_LIB] += (attr if level == "module" else "") + "mod peer;\n"
+    if level == "method":
+        source = source.replace("fn ", attr + "fn ", 1)
+    files["src/peer.rs"] = (attr if level == "impl" else "") + source
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("extra", ["", "#[cfg(test)]", "#[allow_generated(foo)]"])
+def test_only_lint_attributes_can_be_ignored_in_an_attribute_stack(extra: str) -> None:
+    source = "#[ allow ( dead_code ) ]\n" + extra + "\n#[warn(unused)]\n" + _OPTION
+    files = _FILES | {_BIND: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == (() if extra else (_BIND,))
+
+
+@pytest.mark.parametrize(
+    "scope", ["fmt::", "::fmt::", "std::fmt::", "core::fmt::", "::std::fmt::", "::core::fmt::"]
+)
+@pytest.mark.parametrize("qualified_output", [True, False])
+def test_a_qualified_debug_trait_must_still_compete(scope: str, qualified_output: bool) -> None:
+    source = _RENDER.replace("impl Board", f"impl {scope}Debug for Panel").replace(
+        "fn debug", "fn fmt"
+    )
+    if qualified_output:
+        source = source.replace("fmt::Formatter", scope + "Formatter")
+    files = _FILES | {_LIB: _FILES[_LIB] + "mod peer;\n", "src/peer.rs": source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
+    files[_DRAW] = ""
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and local.shortlist(_ROWS, expected_commit=_HEAD) == ("src/peer.rs",)
+
+
+@pytest.mark.parametrize("trait", ["Display", "fmt::Display", "app::fmt::Debug", "another::Debug"])
+def test_unrelated_trait_paths_do_not_identify_debug_output(trait: str) -> None:
+    source = _RENDER.replace("impl Board", f"impl {trait} for Panel").replace("fn debug", "fn fmt")
+    files = _FILES | {_DRAW: source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ROWS, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("ty", "kind"),
+    [
+        ("::core::option::Option", "FnOnce"),
+        ("Option", "std::ops::FnOnce"),
+        ("std::option::Option", "::core::ops::FnOnce"),
+    ],
+)
+def test_a_standard_qualified_optional_callback_competes(ty: str, kind: str) -> None:
+    source = _OPTION.replace("Admit", "Another").replace("admit", "another")
+    source = source.replace("Option", ty).replace("FnOnce", kind)
+    files = _FILES | {_LIB: _FILES[_LIB] + "mod peer;\n", "src/peer.rs": source}
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and not local.shortlist(_LAZY, expected_commit=_HEAD)
+    files[_BIND] = ""
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local and local.shortlist(_LAZY, expected_commit=_HEAD) == ("src/peer.rs",)
+
+
 @pytest.mark.parametrize(
     "query",
     [
