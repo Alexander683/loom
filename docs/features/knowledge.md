@@ -592,6 +592,10 @@ operation.
   the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
   them too
   ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
+- `knowledge.source.presenter_set` ([reference](../reference/operations/knowledge.md#knowledgesourcepresenter_set)):
+  in the dashboard, Settings → Connected accounts → Present to, after the notice;
+  `loom call knowledge.source.presenter_set` after `loom login`; not over MCP. Only a
+  person's own sign-in session may call it ([observed sources](#observed-sources)).
 - `knowledge.source.set_retention` ([reference](../reference/operations/knowledge.md#knowledgesourceset_retention)):
   in the dashboard, a source's Privacy and retention… → Retention;
   `loom sources retention --name <source> --retention-days 365 --retention-scope all`,
