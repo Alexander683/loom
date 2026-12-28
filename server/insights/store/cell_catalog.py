@@ -302,10 +302,10 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
             # The user's `SHOW GRANTS` passed, but it shows none of these causes.
             reason = (
                 f"the first read of every host was denied ({error_line(e, limit=None)}); grant "
-                "it READ ON REMOTE and the runbook's other grants on every host, directly or "
-                "through a default role (SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE "
-                "too), and let every host run the read as this user (an interserver secret, or "
-                "the cluster's user set to attach's)"
+                "it READ ON REMOTE and the other grants docs/operations/cell-attach.md lists on "
+                "every host, directly or through a default role (SHOW GRANTS prints WRITE ON "
+                "REMOTE alone as REMOTE too), and let every host run the read as this user (an "
+                "interserver secret, or the cluster's user set to attach's)"
             )
             raise Refused([Refusal(f"user {await _own_user(ch)}", reason)]) from e
     where = f"cluster {topology.cluster}"
