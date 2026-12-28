@@ -136,6 +136,11 @@ def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
         _REQUEST.replace("stores", "never stores"),
         _REQUEST.replace("stores", "stores or drops"),
         _REQUEST.replace("stores", "stores and deletes"),
+        _REQUEST.replace("balance.", "balance as it deletes the receipts."),
+        _REQUEST.replace("balance.", "balance since it received a payment."),
+        _REQUEST.replace("balance.", "balance once it sends the receipt."),
+        _REQUEST.replace("balance.", "balance that it erases."),
+        _REQUEST.replace("balance.", "balance because it dispatches receipts."),
         _REQUEST.replace("dispatches", "dispatches and cancels"),
         _REQUEST.replace("stores", "stores while deleting"),
         _REQUEST.replace("stores", "stores before deleting"),
@@ -346,6 +351,12 @@ def test_a_python_type_check_counts_once_for_each_spelling() -> None:
         ("dispatches", "prevents"),
         ("dispatches", "sends a billing report using"),
         ("stores", "deletes"),
+        ("invoice", "renewal invoice"),
+        ("invoice", "invoice cancelled"),
+        ("invoice", "invoice red"),
+        ("invoice", "invoice shipment"),
+        ("balance", "balance erased"),
+        ("payload", "payload remitting the invoice"),
         ("stores", "removes"),
         ("stores", "ignores"),
         ("stores", "avoids"),
@@ -537,3 +548,56 @@ def test_warm_questions_use_verified_sites_without_rebuilding_candidates(
     assert local.shortlist(_REQUEST, expected_commit=_COMMIT) == tuple(files)
     assert not local.shortlist(_REQUEST.replace("stores", "deletes"), expected_commit=_COMMIT)
     check.assert_not_called()
+
+
+@pytest.mark.parametrize("module", [".payments.accounts", "payments.accounts"])
+@pytest.mark.parametrize("problem", ["hidden package", "literal dot", "regular package"])
+def test_imports_need_matching_unshadowed_components(module: str, problem: str) -> None:
+    first = _FIRST.replace(".accounts", module)
+    files = _listing(first)
+    target = "src/payments.accounts.py" if problem == "literal dot" else "src/payments/accounts.py"
+    files[1]["path"] = target
+    for row in files[1]["declarations"]:
+        row["qualified_name"] = row["qualified_name"].replace(
+            "src.accounts", "src.payments.accounts"
+        )
+    sources = {"src/jobs.py": first, target: _SECOND}
+    if problem != "literal dot":
+        extra = "src/payments.py" if problem == "hidden package" else "src/payments/__init__.py"
+        sources[extra] = "marker=True\n"
+        files.append(
+            dict(
+                path=extra,
+                loc=2,
+                indexed_commit=_COMMIT,
+                size_bytes=len(sources[extra]),
+                declarations=[],
+                links=[],
+            )
+        )
+    catalog = _catalog(files)
+    assert catalog._links
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    expected = ("src/jobs.py", target) if problem == "regular package" else ()
+    assert local.shortlist(_REQUEST, expected_commit=_COMMIT) == expected
+
+
+def test_a_single_identifier_cannot_prove_two_filter_operands() -> None:
+    second = _SECOND.replace(
+        "return self.write", "if self.region_month == 3:\n            return self.write"
+    )
+    local = _catalog(_listing(_FIRST, second)).with_sources(
+        _files(_FIRST, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    question = _REQUEST.replace("balance.", "balance after filtering by region and month.")
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+def test_an_object_qualified_by_its_source_requires_both_names() -> None:
+    local = _catalog(_listing()).with_sources(_files(_FIRST, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    query = _REQUEST.replace("invoice balance", "balance with those imported from the invoice")
+    assert local.shortlist(query, expected_commit=_COMMIT) == tuple(_files(_FIRST, _SECOND))
+    assert not local.shortlist(query.replace("invoice", "shipment"), expected_commit=_COMMIT)

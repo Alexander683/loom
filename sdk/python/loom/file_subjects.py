@@ -23,7 +23,9 @@ _STEP = re.compile(r"(?i:where) (does )?([A-Z][A-Za-z]+) ([a-z ]+)")
 _OTHER = re.compile(
     r"\b(?:not|never|cannot|no|neither|nor|unless|or|only|also|but|then|instead|without|"
     r"where|which|what|who|why|how|show|find|locate|caller|callee|plus|alongside|"
-    r"including|as well as|(?:along|together) with|in addition to)\b"
+    r"including|as|(?:along|together) with|in addition to|except|excluding|else|followed|"
+    r"that|it|they|he|she|we|you|since|because|once|until|if|whenever|whether|although|"
+    r"assuming|provided|given|despite|during|upon|to)\b"
 )
 
 
@@ -31,7 +33,6 @@ class _Action(NamedTuple):
     name: str
     verb: bytes
     words: _Words
-    required: _Words
     filters: _Words
 
 
@@ -54,34 +55,49 @@ def _action(step: str, terms: _Terms) -> _Action | None:
         if len(filters) != len(qualifier[1].split(" and ")):
             return None
         rest = rest[: qualifier.start()]
-    if re.search(
-        r"\b(?:before|after|when|while|then|until|if|to|except|excluding|else|followed|by)\b", rest
-    ):
+    if re.search(r"\b(?:before|after|when|while|by)\b", rest):
         return None
     # Spell out Python's short type names only once per concept.
     types = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
     rest = " ".join(types.get(word, word) for word in rest.split())
-    required: _Words = frozenset()
+    objects: _Words = frozenset()
     if re.search(r"\band\b", rest):
         # Two final objects can share the operation. Both need evidence.
         pair = re.search(r"\b([a-z]+) and ([a-z]+)$", rest)
         if not pair or len(re.findall(r"\band\b", rest)) != 1:
             return None
-        required = frozenset(terms(pair[1] + " " + pair[2]))
-        if len(required) != 2:
+        objects = frozenset(terms(pair[1] + " " + pair[2]))
+        if len(objects) != 2:
             return None
     # A word from the other class name can be a real operand here.
     # Only the subject of this action must be discounted.
-    words = frozenset(terms(rest)).difference(terms(name))
+    subject = set(terms(name))
+    # A pronoun can introduce the origin of a second object, for
+    # example "ones imported from a file". Keep both object names.
+    rest = re.sub(r"\b(?:those|ones) [a-z]{4,}ed (for|from|in|with) ", r"\1 ", rest, count=1)
+    words = frozenset(terms(rest)).difference(subject)
+    if not objects <= words:
+        return None
     verb = next(terms(first), b"")
     if len(words | filters) < 2 or not words - filters or not verb:
         return None
-    return _Action(name, verb, words, required, filters)
+    return _Action(name, verb, words, filters)
 
 
 class _Construction(NamedTuple):
     owner: _Declaration
     link: Link
+
+
+def _module_path(path: str, paths: set[str]) -> bool:
+    components = path[:-3].split("/")
+    # A module can hide a namespace directory anywhere along this path.
+    return (
+        path.endswith(".py")
+        and all(part.isidentifier() for part in components)
+        and path[:-3] + "/__init__.py" not in paths
+        and not any("/".join(components[:i]) + ".py" in paths for i in range(1, len(components)))
+    )
 
 
 def _constructions(catalog: FileCatalog) -> Iterator[_Construction]:
@@ -102,7 +118,8 @@ def _constructions(catalog: FileCatalog) -> Iterator[_Construction]:
             and catalog._owners.get(target.name) == (target,)
             and owners[0].path == caller.path
             and owners[0].start < caller.start <= caller.end <= owners[0].end
-            and target.path[:-3] + "/__init__.py" not in paths
+            and _module_path(target.path, paths)
+            and _module_path(caller.path, paths)
             and path == caller.path[:-3].replace("/", ".")
             and caller.qualified == owners[0].qualified + "::" + caller.name
             and target.qualified == target.path[:-3].replace("/", ".") + "::" + target.name
@@ -165,6 +182,7 @@ class _Method(NamedTuple):
     operations: _Words
     identifiers: _Words
     compared: _Words
+    named: _Words
 
 
 class Site(NamedTuple):
@@ -240,7 +258,10 @@ def _method(
     return _Method(
         frozenset(verbs),
         frozenset(term for word in identifiers for term in terms(word)),
-        frozenset(term for word in compared for term in terms(word)),
+        # Only a single-term name can stand for one filter. Two filters
+        # need two different operands even when a field mentions both.
+        frozenset(parts[0] for word in compared if len(parts := tuple(terms(word))) == 1),
+        frozenset(terms(fn.name)),
     )
 
 
@@ -335,7 +356,7 @@ def paths(query: str, evidence: tuple[Site, ...], terms: _Terms) -> tuple[str, .
             and len(hits | action.filters) >= 2
             and bool(hits - other.words - other.filters - action.filters)
             and action.filters <= code.compared
-            and action.required <= hits
+            and action.words <= hits | code.named
         )
 
     for site in evidence:
