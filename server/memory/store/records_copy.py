@@ -282,9 +282,8 @@ async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
 
 # The cursor before every head of `heads_page`: no record id is the nil UUID.
 HEADS_START: Final = ("", "", str(UUID(int=0)))
-# Heads per page of the one-time relabel (`records_boot.relabel_page`): a Postgres read of
-# the heads and one of their orgs' older jobs, then for each namespace the page holds two
-# more and one ClickHouse read.
+# Heads per page of the one-time relabel (`records_boot.relabel_page`), whose statements
+# the `record_relabel` worker's room for a page counts (`_PAGE_ROOM_S`).
 RELABEL_PAGE = 1000  # not a setting: a one-time walk's page
 
 
@@ -294,12 +293,12 @@ async def heads_page(
     """The next `limit` heads past `after` (org, namespace, record id) in that order, which
     the unique key `records_id` reads in, of `org` alone when it is given (a range of the
     key that ends at the org's last head): each with its org, namespace, record id, schema
-    name and key, and whether it stores no published label (`unlabelled`), as a build
-    before that column left it."""
+    name and key, and whether it stores no published label (`published_unstored`), as a
+    build before that column left it."""
     of_org = "" if org is None else "AND org = $5 "
     rows = await pg.fetch(
         "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key, "
-        f"{_PUBLISHED} IS NULL AS unlabelled "
+        f"{_PUBLISHED} IS NULL AS published_unstored "
         f"FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) {of_org}"
         "ORDER BY org, namespace, record_id LIMIT $4",
         *after,

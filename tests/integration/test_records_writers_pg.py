@@ -1011,3 +1011,43 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
         equal.record_id: {},
     }
     assert (await _publish()).claimed == 0
+
+
+async def test_the_relabel_stores_a_published_label_only_on_a_head_still_at_the_version_read(
+    stores: str,
+) -> None:
+    """The relabel's store of a head's published label lands only while the head is still
+    the version read and stores none: on a head that stores a label, and with a head read
+    before a later version of it (a restamp keeps the record id and raises the version), it
+    stores nothing, counts nothing and leaves the stored value as it is; the head read
+    again at its version takes the label. Fails when the statement drops either guard."""
+    org = unique_org("recstore")
+    await _schema(org)
+    out = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    of_head = "FROM loom.records WHERE org = $1 AND record_id = $2::uuid"
+    key = await pg.fetchval(f"SELECT memory_key {of_head}", org, out.record_id)
+    label = {"reach_removed": ["hr#3:default_label"]}
+
+    async def head() -> pg_records.Prior:
+        (prior,) = (await records_copy.heads_of_keys(org, NS, [("vendor", key)])).values()
+        return prior
+
+    async def published() -> Any:
+        return await pg.fetchval(f"SELECT published_label {of_head}", org, out.record_id)
+
+    read = await head()
+    assert await published() == {}
+    assert await records_copy.store_published(org, NS, [(read, label)]) == 0
+    assert await published() == {}
+    await pg.execute(
+        "UPDATE loom.records SET version = version + 1, published_label = NULL "
+        "WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        out.record_id,
+    )
+    assert await records_copy.store_published(org, NS, [(read, label)]) == 0
+    assert await published() is None
+    again = await head()
+    assert again.record["version"] == read.record["version"] + 1
+    assert await records_copy.store_published(org, NS, [(again, label)]) == 1
+    assert await published() == pg_records._label_value(label)

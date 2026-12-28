@@ -1376,11 +1376,11 @@ async def test_the_relabel_stores_the_label_of_a_head_an_older_build_wrote(
 ) -> None:
     """A head a build before `_PUBLISHED` wrote stores no label, and the projection holds
     its version with the label its writer's row carries. A page of the relabel reads it
-    as storing none (`unlabelled`), and one statement under the key's record lock stores
-    that row's label columns on it while it is still that version and stores none, which
-    the page counts; nothing is sent, and a page that reads it again stores nothing. Fails
-    when the head keeps no label, whose close would take its writer's row's label as it is
-    at the close, reaching the readers a removal that row lost since left out."""
+    as storing none (`published_unstored`), and one statement under the key's record lock
+    stores that row's label columns on it while it is still that version and stores none,
+    which the page counts; nothing is sent, and a page that reads it again stores nothing.
+    Fails when the head keeps no label, whose close would take its writer's row's label as
+    it is at the close, reaching the readers a removal that row lost since left out."""
     from server.memory.app import records_boot
 
     shown = _record(PRIOR) | _ROW_LABEL
@@ -1405,7 +1405,7 @@ async def test_the_relabel_stores_the_label_of_a_head_an_older_build_wrote(
             return [_replaced_head(**_ROW_LABEL) | {pg_records._PUBLISHED: self.published}]
 
     async def heads_page(after: Any, limit: int = 0, *, org: Any) -> list[dict[str, Any]]:
-        row = head | {"record_id": PRIOR, "unlabelled": conn.published is None}
+        row = head | {"record_id": PRIOR, "published_unstored": conn.published is None}
         return [row] if list(after) < ["acme", "team", PRIOR] else []
 
     async def no_jobs(*_a: Any) -> set[str]:

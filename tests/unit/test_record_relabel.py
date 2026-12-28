@@ -183,6 +183,28 @@ async def test_the_walk_starts_once_no_process_below_the_labels_can_still_publis
     assert state.reads == [(START, None)]
 
 
+async def test_a_passed_walk_that_stores_no_label_on_a_head_it_does_not_send_is_not_this_one(
+    walk: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build whose walk stores a published label only on the heads it sends keeps that
+    walk's record as `records_relabelled`. Its record marked passed leaves this walk to
+    start from the first head, which stores the label of each head that stores none. Fails
+    when the walk takes that record for its own, so a head such a walk read and did not
+    send keeps no label."""
+    state = walk([_page(0, None, stored=1)])
+    state.cursor = None
+    own = state.recorded
+
+    async def recorded(step: str) -> tuple[Any, datetime | None]:
+        return (None, SINCE) if step == "records_relabelled" else await own(step)
+
+    monkeypatch.setattr(mode_steps, "recorded", recorded)
+    out = await record_relabel.run_pass()
+    assert out == {"heads": 3, "sent": 0, "stored": 1, "skipped": 0, "passed": 1}
+    assert state.records == [_cursor(START), _cursor(None), "passed"]
+    assert state.reads == [(START, None)]
+
+
 async def test_a_process_below_the_labels_that_beats_after_the_walk_started_restarts_it(
     walk: Any,
 ) -> None:
@@ -390,7 +412,7 @@ def _head(rid: int, key: str, **over: Any) -> dict[str, Any]:
         "version": 4,
         "created_at": AT,
         "tombstoned_at": None,
-        "unlabelled": False,
+        "published_unstored": False,
     }
     return row | over
 
@@ -496,19 +518,19 @@ async def test_a_page_sends_again_a_head_its_projection_shows_with_another_store
 async def test_a_page_stores_the_label_of_its_heads_that_store_none_from_their_version(
     stores: Any,
 ) -> None:
-    """A head the page reads as storing no published label (`unlabelled`), as a build
-    before that column left it, whose projection shows its version with its writer's row's
-    label: the page stores that row's label columns on it, which its version was published
-    with, does not send it, and counts it. One shown with another label is sent instead,
-    which stores the label sent; one shown at an older version (a publish still pending),
-    one that stores a label, and another writer's head of a key of the page that the page
-    does not hold are left. Fails when the walk leaves such a head without a label, whose
-    close would take its writer's row's label as it is at the close."""
+    """A head the page reads as storing no published label (`published_unstored`), as a
+    build before that column left it, whose projection shows its version with its writer's
+    row's label: the page stores that row's label columns on it, which its version was
+    published with, does not send it, and counts it. One shown with another label is sent
+    instead, which stores the label sent; one shown at an older version (a publish still
+    pending), one that stores a label, and another writer's head of a key of the page that
+    the page does not hold are left. Fails when the walk leaves such a head without a
+    label, whose close would take its writer's row's label as it is at the close."""
     filled, drifted, pending = (
-        _head(n, f"vendor:{k}", unlabelled=True) for n, k in enumerate("abc", 1)
+        _head(n, f"vendor:{k}", published_unstored=True) for n, k in enumerate("abc", 1)
     )
     kept = _head(4, "vendor:d")
-    other = _head(9, "vendor:a", identity_agent="agent-2", unlabelled=True)
+    other = _head(9, "vendor:a", identity_agent="agent-2", published_unstored=True)
     state = stores([filled, drifted, pending, kept])
     state.heads = {
         (str(n),): pg_records.Prior(row, [], _LABEL, _LABEL)
@@ -593,7 +615,7 @@ async def test_the_heads_page_reads_past_the_cursor_in_the_order_of_the_id_key(
     ((sql, args),) = sent
     assert "(org, namespace, record_id) > ($1, $2, $3::uuid)" in sql
     assert "ORDER BY org, namespace, record_id LIMIT $4" in sql
-    assert "published_label IS NULL AS unlabelled" in sql
+    assert "published_label IS NULL AS published_unstored" in sql
     assert "$5" not in sql
     assert args == (*K1, 5) and rows[0]["record_id"] == str(UUID(int=1))
     # One org's round: a range of the key that ends at its last head.

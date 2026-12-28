@@ -199,7 +199,7 @@ the version read and storing none (`records_copy.store_published`). One the proj
 holds at another version, as while its job is pending, keeps none, since no row shows the
 columns its own version was published with, and its close takes its writer's row's at the
 close. After each page the pass records its cursor in the walk's row of
-`loom.mode_step_passes` (`records_relabelled`). A pass starts no page with less than a
+`loom.mode_step_passes` (`record_heads_labelled`). A pass starts no page with less than a
 minute left, a restarted pass goes on from the cursor, and a page read twice sends only a
 head whose row still differs and stores only on a head that still stores none. The heads
 of an org that takes no work (suspended, deleting or deleted, or with no row in a cell's
