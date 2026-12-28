@@ -220,7 +220,7 @@ async def test_a_refused_cluster_read_names_the_grant_it_needs() -> None:
         "Code: 497. DB::Exception: attach: Not enough privileges. READ ON REMOTE"
     )
     ch = _granted(FakeCH().on("clusterAllReplicas", denied))
-    with pytest.raises(Refused, match="user attach.*cannot read.*READ ON REMOTE"):
+    with pytest.raises(Refused, match="user attach.*first read.*497.*SHOW GRANTS prints WRITE"):
         await cell_catalog.host_names(ch, TWO)
     # Any other failure of the read is no missing grant.
     lost = _DatabaseError("Code: 279. DB::Exception: All connection tries failed")

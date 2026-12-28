@@ -299,10 +299,16 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
         except Exception as e:  # only a refused read is judged here; the rest pass on
             if error_code(e) != _ACCESS_DENIED:
                 raise
-            # The user's `SHOW GRANTS` passed: it lists a role that is not a default role,
-            # and it prints a source's write half alone as it prints a read.
-            hint = "; SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE"
-            raise Refused([_unreadable(await _own_user(ch), e, hint)]) from e
+            # The user's `SHOW GRANTS` passed, but it lists a role that is not a default
+            # role and prints a source's write half alone as it prints a read, and it says
+            # nothing of the user another host runs the read as.
+            reason = (
+                f"attach's first read of every host was denied ({error_line(e)}): it needs "
+                "READ ON REMOTE through a default role (SHOW GRANTS prints WRITE ON REMOTE "
+                "alone as REMOTE), and each host must run it as this user (an interserver "
+                "secret in the cluster's definition)"
+            )
+            raise Refused([Refusal(f"user {await _own_user(ch)}", reason)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}
@@ -377,16 +383,12 @@ async def own_refusals(
     except Exception as e:  # only a refused read is judged here; the rest pass to the caller
         if error_code(e) != _ACCESS_DENIED:
             raise
-        return [_unreadable(own, e)], {}
+        reason = (
+            f"attach's own user cannot read what the checks read ({error_line(e)}); a grant "
+            "held only through a role that is not a default role does not reach its sessions"
+        )
+        return [Refusal(f"user {own}", reason)], {}
     return out, per_user
-
-
-def _unreadable(own: str, denied: Exception, hint: str = "") -> Refusal:
-    return Refusal(
-        f"user {own}",
-        f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
-        f"held only through a role that is not a default role does not reach its sessions{hint}",
-    )
 
 
 async def _row_policies(
