@@ -8,9 +8,11 @@ It reads the files' text, with no server: a `CREATE TABLE` as written, then an
 `ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
 folded into it, and a `DROP TABLE IF EXISTS` removing it; a `SELECT throwIf(…)`, which
 refuses a shard and changes no table, it skips; an `ALTER TABLE … MODIFY COLUMN` of a
-column the table has replaces that column's line. It refuses any other statement, so a file
-that needs one extends this first. The runner's `{free_entries_to_lower_merges}` stays as
-written.
+column the table has replaces that column's line. ClickHouse merges such a change into the
+column's definition, keeping the type, default, codec, comment or TTL it does not name, so
+the generator refuses one that does not name the type and every clause the column has. It
+refuses any other statement, so a file that needs one extends this first. The runner's
+`{free_entries_to_lower_merges}` stays as written.
 """
 
 from __future__ import annotations
@@ -38,6 +40,10 @@ _MODIFY_COLUMN = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DO
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _COLUMN = re.compile(r"`(\w+)` (.+)")
+# The clauses of a column's definition after its type, one a kind: `DEFAULT`,
+# `MATERIALIZED`, `ALIAS` and `EPHEMERAL` set its default.
+_CLAUSE = re.compile(r"\b(DEFAULT|MATERIALIZED|ALIAS|EPHEMERAL|CODEC|COMMENT|TTL)\b")
+_DEFAULTS = frozenset({"DEFAULT", "MATERIALIZED", "ALIAS", "EPHEMERAL"})
 _INDEX = re.compile(r"INDEX (\w+) (.+)")
 _SETTING = re.compile(r"(\w+) = (.+)")
 
@@ -97,6 +103,21 @@ def _created(found: re.Match[str]) -> Table:
     return table
 
 
+def _clauses(definition: str) -> set[str]:
+    return {"DEFAULT" if c in _DEFAULTS else c for c in _CLAUSE.findall(definition)}
+
+
+def _modified(where: str, old: str, new: str) -> str:
+    """`new`, a `MODIFY COLUMN`'s definition of a column defined as `old`, when it restates
+    the column whole: its type and every clause `old` has."""
+    if _CLAUSE.match(new):
+        raise ValueError(f"{where}: a MODIFY COLUMN names no type")
+    missing = _clauses(old) - _clauses(new)
+    if missing:
+        raise ValueError(f"{where}: a MODIFY COLUMN drops {', '.join(sorted(missing))}")
+    return new
+
+
 def tables(files: list[Path] | None = None) -> dict[str, Table]:
     """Every content table the files leave, by name."""
     out: dict[str, Table] = {}
@@ -113,9 +134,11 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
             elif found := _MODIFY_COLUMN.fullmatch(statement):
                 column = _COLUMN.fullmatch(found[2].strip())
                 assert column is not None
-                if column[1] not in out[found[1]].columns:
+                columns = out[found[1]].columns
+                if column[1] not in columns:
                     raise ValueError(f"{f.name}: {found[1]} has no column {column[1]} to modify")
-                out[found[1]].columns[column[1]] = column[2]
+                where = f"{f.name}: {found[1]}.{column[1]}"
+                columns[column[1]] = _modified(where, columns[column[1]], column[2])
             elif found := _DROP.fullmatch(statement):
                 out.pop(found[1], None)
             elif not _REFUSAL.fullmatch(statement):

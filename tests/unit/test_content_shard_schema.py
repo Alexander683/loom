@@ -358,6 +358,33 @@ def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> No
         content_schema.tables([a, b])
 
 
+@pytest.mark.parametrize(
+    ("modify", "refusal"),
+    [
+        # ClickHouse keeps the default a type-only change does not name.
+        ("`x` UInt16", "drops CODEC, DEFAULT"),
+        # ...and the type a default-only change does not name.
+        ("`x` DEFAULT 7", "names no type"),
+        ("`x` UInt8 DEFAULT 5", "drops CODEC"),
+    ],
+)
+def test_the_generator_refuses_a_modified_column_it_cannot_restate_whole(
+    tmp_path: Path, modify: str, refusal: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8 DEFAULT 5 CODEC(ZSTD(1)),\n"
+        "    `y` UInt8\n)\nENGINE = MergeTree\nORDER BY y\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN {modify};\n")
+    with pytest.raises(ValueError, match=f"002_b.sql: t.x: a MODIFY COLUMN {refusal}"):
+        content_schema.tables([a, b])
+    # Restated whole, another kind of default included, it replaces the line.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16 MATERIALIZED y CODEC(ZSTD(3));\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["x"] == "UInt16 MATERIALIZED y CODEC(ZSTD(3))"
+
+
 def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["vector_codes"].clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
     assert _key("vector_codes") == (

@@ -10,7 +10,7 @@ generation numbers wrap at 256, and a slice keeps at most two at once, so of two
 is the one fewer than 128 steps ahead. A slice with no complete generation has one list,
 `UNTRAINED_LIST`. A centre is stored under the list id its code rows carry, at level
 `FINE`; a vector joins the list of its nearest centre by dot product (`assign`), and a zero
-centre, a list a recompute left empty, takes none.
+centre, a list a recompute left empty, takes none unless every centre is zero.
 """
 
 from __future__ import annotations
@@ -29,8 +29,7 @@ GENERATIONS: Final = 1 << 8
 LISTS_PER_GENERATION: Final = 1 << GENERATION_SHIFT
 # The level of a list's own centre; the coarse level above it is training's.
 FINE: Final = 0
-# The generation of a slice with no complete one, and its one list.
-UNTRAINED: Final = 0
+# The one list of a slice with no complete generation.
 UNTRAINED_LIST: Final = 0
 
 
@@ -93,17 +92,32 @@ def centres_of(generation: int, rows: Sequence[tuple[int, Sequence[int], float]]
     return Centres(generation, lists, vectors)
 
 
+@dataclass(frozen=True, eq=False)
+class ChunkVector:
+    """A chunk version's vector of record under a model, as a code row needs it."""
+
+    doc_key: bytes
+    content_version: int
+    chunk: int
+    model: str
+    values: np.ndarray  # int8
+
+
 def assign(centres: Centres | None, values: np.ndarray) -> list[int]:
     """The list of each vector, a row of int8 `values`: its nearest centre's by dot product,
     never a zero centre's, or `UNTRAINED_LIST` for a slice with no complete generation. A
-    vector's own scale is the same for every centre, so its int8 values rank them alike.
-    The writer's batch and every re-list assign with it, so a chunk that two of them code
-    against one generation gets one key."""
+    generation whose centres are all zero, every list emptied by a recompute, gives each
+    vector its lowest list. A vector's own scale is the same for every centre, so its int8
+    values rank them alike. The writer's batch and every re-list assign with it, so a chunk
+    that two of them code against one generation gets one key."""
     rows = np.asarray(values, dtype=np.float32).reshape(len(values), -1)
     if centres is None or not len(centres.lists):
         return [UNTRAINED_LIST] * len(rows)
+    filled = centres.vectors.any(axis=1)
+    if not filled.any():
+        return [int(centres.lists.min())] * len(rows)
     scores = rows @ centres.vectors.T
-    scores[:, ~centres.vectors.any(axis=1)] = -np.inf
+    scores[:, ~filled] = -np.inf
     return [int(centres.lists[i]) for i in scores.argmax(axis=1)]
 
 
@@ -136,12 +150,28 @@ def recoded(
     return out
 
 
+def miscoded(
+    written: Iterable[Mapping[str, Any]], before: Iterable[StoredHead]
+) -> set[tuple[bytes, int]]:
+    """The versions whose code rows a batch that did not land, whose head rows were
+    `written`, left under a group their heads (`before`) do not name: those it coded again
+    (`recoded`) whose newest head is still live. A version whose head is not live keeps
+    them, which no head check passes."""
+    newest = _newest(before)
+    return {v for v in recoded(written, before) if newest[v].state == "live"}
+
+
+def groups_before(before: Iterable[StoredHead]) -> dict[tuple[bytes, int], bytes]:
+    """Each version's access group as its newest head in `before` names it."""
+    return {v: bytes(h.row["access_group"]) for v, h in _newest(before).items()}
+
+
 def group_of(
     written: Iterable[Mapping[str, Any]], before: Iterable[StoredHead]
 ) -> dict[tuple[bytes, int], bytes]:
     """Each version's access group once the batch lands: the group of the head row the batch
     writes for it, else of its newest head before."""
-    found = {v: bytes(h.row["access_group"]) for v, h in _newest(before).items()}
+    found = groups_before(before)
     found.update({version_of(row): bytes(row["access_group"]) for row in written})
     return found
 
@@ -151,15 +181,17 @@ __all__ = [
     "GENERATIONS",
     "GENERATION_SHIFT",
     "LISTS_PER_GENERATION",
-    "UNTRAINED",
     "UNTRAINED_LIST",
     "Centres",
+    "ChunkVector",
     "Generation",
     "assign",
     "centres_of",
     "generation_of",
     "group_of",
+    "groups_before",
     "list_id",
+    "miscoded",
     "newer",
     "newest_complete",
     "recoded",

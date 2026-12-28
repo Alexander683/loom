@@ -225,11 +225,11 @@ keeps its own `access_groups` row for a group with a dense 32-bit index from the
 range, `(bucket % 64) << 26` plus a sequence. A shard holds at most 64 consecutive buckets
 of a namespace, so two buckets of one slice never share a range, and an index depends on its
 bucket number alone, so a split keeps every index. A writer that takes a bucket's lease
-reads the bucket's largest index on the shard (`access_groups.largest_index`) and interns
-above it; a batch whose new groups would pass the bucket's 2^26 indexes is refused whole
-(`IndexesExhausted`). The sequence is cumulative: a deleted group's index comes back only
-when it was the bucket's largest, after the pass that deleted the group rebuilt the bitmaps
-under the bucket's lease.
+reads the bucket's largest index on the shard (`access_groups.largest_index`), before it
+closes what the holder before it left, and interns above it; a batch whose new groups would
+pass the bucket's 2^26 indexes is refused whole (`IndexesExhausted`). The sequence is
+cumulative: a deleted group's index comes back only when it was the bucket's largest, after
+the pass that deleted the group rebuilt the bitmaps under the bucket's lease.
 
 A group's members are the principals its list names, each the first 16 bytes of the SHA-256
 of a key: `e:<email>` and `d:<domain>` as `access_list.key_spelling` spells them;
@@ -342,11 +342,12 @@ which the driver would otherwise send in their place. So every statement and ins
 through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
 
-A statement that reads a content table by key, any but `vector_codes` and `vector_centres`,
-which searches scan, also sends `vector_codes.KEYED_READ`: 64 KiB cache segments and reads,
-one read task a key and the I/O pool's streams, so a miss reads only its keys' blocks, a
-granule in each part whose range brackets a key. A background scan keeps the defaults, which
-read long ranges in fewer requests.
+The reads by key that code rows need send `ch.SHARD_KEYED_READ` as well: the read of the
+stored vectors a batch codes again (`vector_codes.vectors_of`), and the reads of the lists
+and members of the groups it interns again for them (`access_groups.stored_groups`). These
+are 64 KiB cache segments and reads, one read task a key and the I/O pool's streams, so a
+miss reads only its keys' blocks, a granule in each part whose range brackets a key. The
+other statements keep the defaults, which read long ranges in fewer requests.
 
 ## Sealing
 
@@ -680,17 +681,24 @@ into one generation alone was sent before the next one's centres were visible. T
 loads a generation's centres again only when that generation or its newest `ins_time`
 changed, so a recomputed centre replaces the one it holds (`content_vectors.SliceLists`).
 Each row joins its nearest centre's list by dot product of its int8 values, never a zero
-centre's, a list a recompute left empty (`vector_lists.assign`).
+centre's, a list a recompute left empty, unless every centre of the generation is zero:
+each row then joins the generation's lowest list (`vector_lists.assign`).
 
 `vector_codes` is a ReplacingMergeTree on `ins_time` whose key holds no group index, so a
 chunk's newer row replaces its older one in the same list, and the head check decides access
 whatever group a row carries. A batch whose heads did not land may leave the rows it coded
-again under a group its head did not take: a widening's rows pass the vector leg and the
-head check refuses them, and a narrowing's leave the version out of the vector leg for the
-namespace's other readers until the write, answered `outcome_unknown`, is sent again. The
-batch log leaves the code rows out: a restore's replay codes each logged batch again with
-`content_vectors.to_code` and `content_vectors.code_rows`, against the restored slice's
-newest complete generation.
+again under a group its head did not take: a widening's rows would pass the vector leg for
+readers the head check refuses, and a narrowing's would keep the version out of the vector
+leg of its group's other readers. So the close of such a batch, by its holder or by the next
+take ([content writers](content-writers.md#epochs)), reads the heads of the versions it
+wrote a `live` head for that have a head of their own, and codes again, under the index of
+its newest head's group, each it coded again whose newest head is still `live`
+(`vector_lists.miscoded`), before the batch's `withdrawn` heads. Those rows are not logged.
+A version whose newest head is not `live` keeps the rows, which the head check refuses. A
+batch whose log row left with the table's TTL is not closed, and its rows stay until the
+version is coded again. The batch log leaves the code rows out: a restore's replay codes
+each logged batch again with `content_vectors.to_code` and `content_vectors.code_rows`,
+against the restored slice's newest complete generation.
 
 ## The content embedder
 

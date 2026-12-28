@@ -17,8 +17,10 @@ list of the slice's newest complete generation, and with bitmap rows that count 
 the batch log carries and its code row not, and which a replay codes again; a narrowing, a
 widening and a restore code the version's stored vectors again under its group's index,
 and a `hidden_visible` head codes nothing; a batch whose heads did not land leaves its
-landed versions their code rows; the bitmap rebuild after a group's deletion leaves no row
-holding its index; and the read of a version's vectors selects only the part holding it."""
+landed versions their code rows, and its close codes a narrowing again under the kept
+head's group; the bitmap rebuild after a group's deletion leaves no row holding its index,
+for more holders than one form field carries too; and the read of a version's vectors
+selects only the part holding it."""
 
 from __future__ import annotations
 
@@ -48,6 +50,9 @@ from server.knowledge.domain.access_groups import (
     PRINCIPAL_ALL,
     PRINCIPAL_NAMESPACE,
     Group,
+    Member,
+    bitmap_rows,
+    intern,
     list_group,
     namespace_group,
 )
@@ -751,6 +756,25 @@ async def _centres(
     await shard_writes.insert(await _shard(entry), "vector_centres", rows)
 
 
+async def _replayed(
+    entry: content_directory.Entry, logged: dict[str, Any], before: list[StoredHead]
+) -> list[dict[str, Any]]:
+    """The code rows a replay computes for a logged batch whose heads read `before`."""
+    shard = await _shard(entry)
+    written = logged.get("heads", [])
+    chunks = await content_vectors.to_code(
+        shard,
+        entry.org_id,
+        entry.ns_id,
+        entry.models,
+        logged,
+        vector_lists.recoded(written, before),
+        vector_lists.group_of(written, before),
+    )
+    lists = content_vectors.SliceLists()
+    return await content_vectors.code_rows(lists, shard, entry.org_id, entry.ns_id, chunks)
+
+
 async def test_a_returned_vector_lands_with_its_code_row_and_bitmap_rows_that_count_it(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -795,13 +819,7 @@ async def test_a_returned_vector_lands_with_its_code_row_and_bitmap_rows_that_co
         for p in (PRINCIPAL_NAMESPACE, PRINCIPAL_ALL)
     ]
     # A replay codes the logged batch again from its rows and the heads it read.
-    shard = await _shard(entry)
-    chunks = await content_vectors.to_code(
-        shard, entry.org_id, entry.ns_id, entry.models, logged, [head]
-    )
-    lists = content_vectors.SliceLists()
-    replayed = await content_vectors.code_rows(lists, shard, entry.org_id, entry.ns_id, chunks)
-    assert replayed == [_sent(code)]
+    assert await _replayed(entry, logged, [head]) == [_sent(code)]
 
 
 async def test_a_code_row_joins_its_nearest_list_of_the_newest_complete_generation(
@@ -872,13 +890,7 @@ async def test_a_narrowing_and_a_widening_code_the_versions_vectors_under_the_ne
     # its stored vectors, with the group its new head names.
     logged = cb.rows_of((await _logs(entry))[-1].payload)
     assert "vectors" not in logged and "vector_codes" not in logged
-    shard = await _shard(entry)
-    chunks = await content_vectors.to_code(
-        shard, entry.org_id, entry.ns_id, entry.models, logged, [head]
-    )
-    lists = content_vectors.SliceLists()
-    replayed = await content_vectors.code_rows(lists, shard, entry.org_id, entry.ns_id, chunks)
-    assert replayed == [_sent(narrowed)]
+    assert await _replayed(entry, logged, [head]) == [_sent(narrowed)]
 
     # A widening back to the namespace's group codes them again under its index.
     current = cb.current(await _heads(entry))
@@ -951,6 +963,74 @@ async def test_a_batch_whose_heads_did_not_land_leaves_landed_versions_their_cod
     assert (code["doc_key"], code["content_version"]) == (KEY, head.content_version)
     zero = code["group_index"]
     assert (await _bitmaps(entry))[(PRINCIPAL_NAMESPACE, DIRECT)] == ([zero], 1)
+
+
+async def test_the_close_of_a_narrowing_that_did_not_land_codes_it_under_its_heads_group(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrowing's code row lands and its head does not: the holder's close codes the
+    version again under the group of the head it kept, the newest row of its key."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-unnarrowed")
+    org, namespace = entry.org, entry.namespace
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    [coded] = await _codes(entry)
+
+    _failing_head_insert(monkeypatch)
+    narrow = _narrow(entry)
+    over = Read(version, head.head_version)
+    change = Entry(URI, Op.METADATA, over=over, content_version=version, group=narrow)
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.write(org, namespace, 0, [change])
+    [narrowed] = await _codes(entry)
+    assert narrowed["group_index"] == await _index(entry, narrow.id) != coded["group_index"]
+    await cw.release(_bucket(entry))
+    [closed] = await _codes(entry)
+    assert _sent(closed) == _sent(coded) and closed["ins_time"] > narrowed["ins_time"]
+    # The version keeps its head, and the close withdrew nothing.
+    assert [(h.head_version, h.state) for h in await _heads(entry)] == [(head.head_version, "live")]
+
+
+async def test_a_bitmap_rebuild_of_more_holders_than_one_field_carries_rebuilds_them_all(
+    shards: Shards,
+) -> None:
+    """A deleted group named 2,500 principals: one delete removes every row that held its
+    index, and the one principal a kept group names gets its row again."""
+    entry = await _namespace(shards, "cw-rebuild-many")
+    principals = [hashlib.sha256(f"p{n}".encode()).digest()[:16] for n in range(2_500)]
+    big = Group(b"\x0b" * 16, DIRECT, "big", members=tuple(Member(p) for p in principals))
+    kept = Group(b"\x0c" * 16, DIRECT, "kept", members=(Member(principals[0]),))
+    interned = intern([big, kept], bucket=0, stored={}, largest=None)
+    names = {"org": entry.org, "namespace": entry.namespace}
+    shard = await _shard(entry)
+    rows = {
+        "access_groups": group_store.group_rows(entry.org_id, entry.ns_id, 0, interned, **names),
+        "access_members": group_store.member_rows(entry.org_id, entry.ns_id, interned, **names),
+        "access_principal_groups": [
+            code_store.bitmap_row(entry.org_id, entry.ns_id, r)
+            for r in bitmap_rows(interned.entries(), {})
+        ],
+    }
+    for table, found in rows.items():
+        await shard_writes.insert(shard, table, found)
+    assert len(await _bitmaps(entry)) == 2_501
+    # The compaction pass deleted the big group.
+    for table in ("access_groups", "access_members"):
+        await shard.execute(
+            f"DELETE FROM {table} WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} "
+            "AND access_group = unhex({group:String})",
+            {"org_id": entry.org_id, "ns_id": entry.ns_id, "group": big.id.hex()},
+        )
+    index = interned.indexes[big.id]
+    assert await code_store.rebuild_bitmaps(shard, entry.org_id, entry.ns_id, {index}) == 2
+    left = interned.indexes[kept.id]
+    assert await _bitmaps(entry) == {
+        (principals[0], NIL_SOURCE): ([left], 0),
+        (PRINCIPAL_ALL, DIRECT): ([left], 0),
+    }
 
 
 async def test_the_bitmap_rebuild_after_a_groups_deletion_leaves_no_row_holding_its_index(
@@ -1031,7 +1111,7 @@ async def test_the_read_of_a_versions_vectors_selects_only_the_parts_holding_it(
             "models": list(entry.models),
         }
         plan = await shard.query_all(
-            "EXPLAIN indexes = 1 " + code_store._TO_CODE, params, settings=code_store.KEYED_READ
+            "EXPLAIN indexes = 1 " + code_store._TO_CODE, params, settings=ch.SHARD_KEYED_READ
         )
         lines = [str(r["explain"]).strip() for r in plan]
         # The partition holds the four parts, and the read selects one granule of one.

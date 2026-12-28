@@ -1,20 +1,15 @@
 """The statements and rows of a content shard's vector search: code rows, centre
 generations, bitmap rows and their rebuild (docs/architecture/content-shards.md#code-rows).
 Each statement runs on the shard's client (`ch.ContentShardClient`), which sends it as a
-decision, and starts with its marker.
-
-A statement that reads a content table by key, any but `vector_codes` and
-`vector_centres`, which searches scan, carries `KEYED_READ`: a miss then reads only its
-keys' blocks, a granule in each part whose range brackets a key, in parallel on the
-server's pool for remote reads. A background scan keeps the defaults, which read long
-ranges in fewer requests.
+decision, and starts with its marker. The read of the vectors a batch codes again is a read
+by key and sends `ch.SHARD_KEYED_READ`; the centres' reads and the rebuild's keep the
+defaults.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -25,26 +20,18 @@ from server.knowledge.domain.access_groups import (
     PRINCIPAL_NAMESPACE,
     BitmapRow,
     Group,
-    Member,
     bitmap_entries,
     bitmap_rows,
 )
-from server.knowledge.domain.vector_lists import FINE, Centres, Generation, centres_of
-
-# The settings of a read by key of a content table on object storage: 64 KiB cache
-# segments and reads, one read task a key, and the I/O pool's streams.
-KEYED_READ: Final = {
-    "filesystem_cache_boundary_alignment": 65536,
-    "filesystem_cache_prefer_bigger_buffer_size": 0,
-    "max_read_buffer_size_remote_fs": 65536,
-    "remote_read_min_bytes_for_seek": 65536,
-    "merge_tree_min_bytes_per_task_for_remote_reading": 1,
-    "merge_tree_min_read_task_size": 1,
-    "filesystem_prefetch_min_bytes_for_single_read_task": 1,
-    "filesystem_prefetch_step_marks": 1,
-    "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
-    "max_streams_for_merge_tree_reading": 256,
-}
+from server.knowledge.domain.content_vectors import sign_code
+from server.knowledge.domain.vector_lists import (
+    FINE,
+    Centres,
+    ChunkVector,
+    Generation,
+    centres_of,
+)
+from server.knowledge.store import access_groups as group_store
 
 # Each generation of the namespace's centres on the shard, by model: whether its complete
 # row is stored, and its rows' newest `ins_time`, which a recomputed centre moves.
@@ -78,32 +65,11 @@ _HOLDERS = (
     "GROUP BY principal, source "
     "HAVING bitmapHasAny(groupBitmapMergeState(groups), bitmapBuild({indexes:Array(UInt32)}))"
 )
-# The groups those rows may hold: every group of a source whose principal 0 or `ALL` row is
-# rebuilt, and every group naming a principal whose own row is.
-_REBUILT_GROUPS = (
-    "/* content:bitmap_rebuild_groups */ SELECT DISTINCT hex(access_group) AS group_hex, "
-    "group_index, source_id, namespace_wide FROM access_groups "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND (source_id IN {sources:Array(UUID)} OR access_group IN ("
-    "SELECT access_group FROM access_members WHERE org_id = {org_id:UInt64} "
-    "AND ns_id = {ns_id:UInt64} AND principal IN {principals:Array(FixedString(16))}))"
-)
-_REBUILT_MEMBERS = (
-    "/* content:bitmap_rebuild_members */ SELECT hex(access_group) AS group_hex, "
-    "hex(principal) AS principal_hex, max(fetch_only) AS fetch_only FROM access_members "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND principal IN {principals:Array(FixedString(16))} GROUP BY access_group, principal"
-)
 # The namespace's code rows on the shard by group index: a count over every generation and
 # model, so the counts stay an upper bound.
 _CODED = (
     "/* content:bitmap_rebuild_counts */ SELECT group_index, count() AS n FROM vector_codes "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY group_index"
-)
-_DELETE_BITMAPS = (
-    "/* content:bitmap_rebuild */ DELETE FROM access_principal_groups "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND (principal, source) IN {keys:Array(Tuple(FixedString(16), UUID))}"
 )
 
 
@@ -112,26 +78,18 @@ def _key(org_id: int, ns_id: int) -> dict[str, Any]:
 
 
 def code_row(
-    org_id: int,
-    ns_id: int,
-    model: str,
-    list_: int,
-    doc_key: bytes,
-    content_version: int,
-    chunk: int,
-    code: Sequence[int],
-    group_index: int,
+    org_id: int, ns_id: int, vector: ChunkVector, *, list_: int, group_index: int
 ) -> dict[str, Any]:
-    """The `vector_codes` row of a chunk version under `model`: its sign code's words, its
-    IVF list and its version's access-group index, with the ids and no identity strings."""
+    """The `vector_codes` row of `vector`: its sign code's words, its IVF list `list_` and
+    its version's access-group index, with the ids and no identity strings."""
     return {
         **_key(org_id, ns_id),
-        "model": model,
+        "model": vector.model,
         "list": list_,
-        "doc_key": doc_key,
-        "content_version": content_version,
-        "chunk": chunk,
-        "code": list(code),
+        "doc_key": vector.doc_key,
+        "content_version": vector.content_version,
+        "chunk": vector.chunk,
+        "code": list(sign_code(vector.values)),
         "group_index": group_index,
     }
 
@@ -169,28 +127,17 @@ async def centres(
     return centres_of(generation, [(int(r["list"]), r["centre"], float(r["scale"])) for r in rows])
 
 
-@dataclass(frozen=True)
-class StoredChunk:
-    """A chunk version's stored vector of record under a model, as a code row needs it."""
-
-    doc_key: bytes
-    content_version: int
-    chunk: int
-    model: str
-    values: np.ndarray  # int8
-
-
 async def vectors_of(
     client: ch.ContentShardClient,
     org_id: int,
     ns_id: int,
     versions: Collection[tuple[bytes, int]],
     models: Sequence[str],
-) -> list[StoredChunk]:
+) -> list[ChunkVector]:
     """The stored vectors under `models` of each of `versions` (doc_key, content_version),
     one a chunk and model: a read by key, which names each version's content version
     first."""
-    found: list[StoredChunk] = []
+    found: list[ChunkVector] = []
     for part in ch_params.chunks(sorted(set(versions))):
         params = {
             **_key(org_id, ns_id),
@@ -198,9 +145,9 @@ async def vectors_of(
             "keys": part,
             "models": list(models),
         }
-        rows = await client.query_all(_TO_CODE, params, settings=KEYED_READ)
+        rows = await client.query_all(_TO_CODE, params, settings=ch.SHARD_KEYED_READ)
         found += [
-            StoredChunk(
+            ChunkVector(
                 bytes.fromhex(str(r["doc_key_hex"])),
                 int(r["content_version"]),
                 int(r["chunk"]),
@@ -214,26 +161,18 @@ async def vectors_of(
 
 def _rebuilt(
     holders: set[tuple[bytes, UUID]],
-    groups: Iterable[Mapping[str, Any]],
-    members: Mapping[bytes, list[Member]],
+    groups: Iterable[tuple[Group, int]],
     coded: Mapping[int, int],
 ) -> list[BitmapRow]:
-    """The holders' rows recomputed from the groups the namespace keeps, as a batch writes
-    them (`bitmap_entries`); a holder no group names any more gets no row."""
-    entries = []
-    for g in groups:
-        gid = bytes.fromhex(str(g["group_hex"]))
-        group = Group(
-            gid,
-            UUID(str(g["source_id"])),
-            namespace_wide=bool(g["namespace_wide"]),
-            members=tuple(members.get(gid, ())),
-        )
-        entries += [
-            e
-            for e in bitmap_entries(group, int(g["group_index"]))
-            if (e.principal, e.source) in holders
-        ]
+    """The holders' rows recomputed from the groups the namespace keeps, each at an index a
+    bucket gave it, as a batch writes them (`bitmap_entries`); a holder no group names any
+    more gets no row."""
+    entries = [
+        e
+        for group, index in groups
+        for e in bitmap_entries(group, index)
+        if (e.principal, e.source) in holders
+    ]
     return bitmap_rows(entries, coded)
 
 
@@ -245,26 +184,35 @@ async def rebuild_bitmaps(
     the groups the namespace keeps and their members, each with its count of the
     namespace's code rows under its indexes, so a take that issues one of those indexes
     again finds no bitmap holding it. An aggregate bitmap drops no index, so a row is
-    deleted whole. The rows rebuilt."""
+    deleted whole. A page of groups can name more holders than one form field carries, so
+    the holders' keys take as many parameters as they need (`ch_params.one_of`), in one
+    delete that sends them as form fields. The rows rebuilt."""
     if not indexes:
         return 0
     key = _key(org_id, ns_id)
-    found = await client.query_all(_HOLDERS, {**key, "indexes": sorted(indexes)})
-    holders = {(bytes.fromhex(str(r["principal_hex"])), UUID(str(r["source"]))) for r in found}
+    holders: set[tuple[bytes, UUID]] = set()
+    for part in ch_params.chunks(sorted(indexes)):
+        found = await client.query_all(_HOLDERS, {**key, "indexes": part})
+        holders |= {(bytes.fromhex(str(r["principal_hex"])), UUID(str(r["source"]))) for r in found}
     if not holders:
         return 0
-    sources = sorted({s for p, s in holders if p in (PRINCIPAL_ALL, PRINCIPAL_NAMESPACE)})
-    principals = sorted({p for p, _ in holders} - {PRINCIPAL_ALL, PRINCIPAL_NAMESPACE})
-    scope = {**key, "sources": sources, "principals": principals}
-    groups = await client.query_all(_REBUILT_GROUPS, scope)
-    members: dict[bytes, list[Member]] = {}
-    for r in await client.query_all(_REBUILT_MEMBERS, scope):
-        principal = bytes.fromhex(str(r["principal_hex"]))
-        group = bytes.fromhex(str(r["group_hex"]))
-        members.setdefault(group, []).append(Member(principal, bool(r["fetch_only"])))
+    groups = await group_store.groups_holding(
+        client,
+        org_id,
+        ns_id,
+        sources={s for p, s in holders if p in (PRINCIPAL_ALL, PRINCIPAL_NAMESPACE)},
+        principals={p for p, _ in holders} - {PRINCIPAL_ALL, PRINCIPAL_NAMESPACE},
+    )
     coded = {int(r["group_index"]): int(r["n"]) for r in await client.query_all(_CODED, key)}
-    rows = _rebuilt(holders, groups, members, coded)
+    rows = _rebuilt(holders, groups, coded)
+    keys, bound = ch_params.one_of(
+        "(principal, source)", sorted(holders), "keys", of="Tuple(FixedString(16), UUID)"
+    )
+    delete = (
+        "/* content:bitmap_rebuild */ DELETE FROM access_principal_groups "
+        f"WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {keys}"
+    )
     with governance_journal.not_journalled("knowledge.bitmap_rebuild"):
-        await client.execute(_DELETE_BITMAPS, {**key, "keys": sorted(holders)})
+        await client.execute(delete, {**key, **bound}, form_params=True)
     await client.insert("access_principal_groups", [bitmap_row(org_id, ns_id, r) for r in rows])
     return len(rows)

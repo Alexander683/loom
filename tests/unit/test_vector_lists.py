@@ -1,7 +1,8 @@
 """A content slice's IVF lists (server/knowledge/domain/vector_lists.py): list ids carry
 their generation, only the newest complete generation is read, each vector joins its
-nearest centre's list and never a zero centre's, and a batch codes again exactly the
-versions it restores, narrows or widens."""
+nearest centre's list and never a zero centre's unless every centre is zero, a batch codes
+again exactly the versions it restores, narrows or widens, and the close of one that did
+not land codes again those it moved while they stay live."""
 
 from __future__ import annotations
 
@@ -61,6 +62,17 @@ def test_each_vector_joins_its_nearest_centres_list_and_never_a_zero_centres() -
     assert vl.assign(centres, values) == [vl.list_id(2, 0), vl.list_id(2, 1), vl.list_id(2, 0)]
     # A slice with no complete generation has one list.
     assert vl.assign(None, values) == [vl.UNTRAINED_LIST] * 3
+
+
+def test_a_generation_of_zero_centres_alone_gives_every_vector_its_lowest_list() -> None:
+    """Every list emptied by a recompute: the writer and a re-list agree on one list of
+    the generation, whatever order its centres were read in."""
+    zero = _centres(3, [(4, [0, 0], 0.0), (1, [0, 0], 0.0), (9, [0, 0], 0.0)])
+    values = np.array([[5, -5], [-90, 40], [0, 0]], dtype=np.int8)
+    assert vl.assign(zero, values) == [vl.list_id(3, 1)] * 3
+    # One filled centre takes every vector, as the nearest of one.
+    one = _centres(3, [(4, [0, 0], 0.0), (9, [10, 0], 0.01)])
+    assert vl.assign(one, values) == [vl.list_id(3, 9)] * 3
 
 
 def test_a_centres_scale_weighs_its_score() -> None:
@@ -130,5 +142,21 @@ def test_a_batch_codes_again_what_it_restores_narrows_or_widens_and_nothing_else
 
 def test_a_versions_group_is_the_batchs_head_else_its_newest_stored_one() -> None:
     before = [_stored(10, 1), _stored(10, 2, group=NARROW), _stored(11, 1)]
-    assert vl.group_of([], before) == {(DOC, 10): NARROW, (DOC, 11): WIDE}
+    assert vl.groups_before(before) == {(DOC, 10): NARROW, (DOC, 11): WIDE}
+    assert vl.group_of([], before) == vl.groups_before(before)
     assert vl.group_of([_written(11, group=NARROW)], before)[(DOC, 11)] == NARROW
+    # A `withdrawn` head names no group.
+    assert vl.groups_before([*before, _stored(11, 3, "withdrawn", NARROW)])[(DOC, 11)] == WIDE
+
+
+def test_a_batch_that_did_not_land_miscoded_the_live_versions_it_moved() -> None:
+    """Its heads did not land: what it coded again stays under its head's group only for a
+    version whose newest head is live under another group."""
+    live = [_stored(10, 1)]
+    # A narrowing and a widening of a live version.
+    assert vl.miscoded([_written(10, group=NARROW)], live) == {(DOC, 10)}
+    assert vl.miscoded([_written(10)], [_stored(10, 1, group=NARROW)]) == {(DOC, 10)}
+    # A restore of a version that stays deleted: no head check passes it.
+    assert vl.miscoded([_written(10)], [_stored(10, 1, "deleted")]) == set()
+    # A head that keeps the group coded nothing, and a new version has no head.
+    assert vl.miscoded([_written(10), _written(20)], live) == set()

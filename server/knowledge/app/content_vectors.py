@@ -11,23 +11,24 @@ code row joins its nearest list of its model's newest complete generation on the
 read just before the batch sends its code rows (`code_rows`), so a batch that codes into
 one generation alone was sent before the next one's centres were visible
 (docs/architecture/content-shards.md#code-rows). A restore's replay of a batch log, which
-carries no code rows, codes its batches with the same two calls.
+carries no code rows, codes its batches with the same two calls, and so does a writer's
+close of a batch that did not land, for the versions it left coded under a group their
+heads do not name.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from server.core import ch
 from server.knowledge.domain import vector_lists
-from server.knowledge.domain.content_batch import StoredHead
 from server.knowledge.domain.content_seal import DocumentKey, input_digest
-from server.knowledge.domain.content_vectors import match, sign_code
-from server.knowledge.domain.vector_lists import Centres, Generation
+from server.knowledge.domain.content_vectors import match
+from server.knowledge.domain.vector_lists import Centres, ChunkVector, Generation
 from server.knowledge.store import content_vectors as store
 from server.knowledge.store import vector_codes as code_store
 
@@ -91,16 +92,11 @@ async def reuse(
     ]
 
 
-@dataclass(frozen=True)
-class ToCode:
-    """A chunk version under a model that a batch inserts a code row for: its int8 values
-    and its version's access-group index in the batch's bucket."""
+class ToCode(NamedTuple):
+    """A chunk version's vector that a batch inserts a code row for, and its version's
+    access-group index in the batch's bucket."""
 
-    doc_key: bytes
-    content_version: int
-    chunk: int
-    model: str
-    values: np.ndarray  # int8
+    vector: ChunkVector
     group_index: int
 
 
@@ -110,30 +106,36 @@ async def to_code(
     ns_id: int,
     models: Sequence[str],
     rows: Mapping[str, Sequence[Mapping[str, Any]]],
-    before: Sequence[StoredHead],
+    again: Collection[tuple[bytes, int]],
+    groups: Mapping[tuple[bytes, int], bytes],
 ) -> list[ToCode]:
     """What a batch whose rows are `rows` codes: each `vectors` row it inserts, and each
-    stored vector under `models` of a version it codes again
-    (`vector_lists.recoded` of its heads against `before`, the heads it read), one keyed
-    read for them all. Each takes the index the batch's `access_groups` rows give its
-    version's group once the batch lands; a version whose group the batch does not intern,
-    one the shard does not hold and which admits nobody, gets no code row."""
-    heads = rows.get("heads", ())
-    groups = vector_lists.group_of(heads, before)
+    stored vector under `models` of the versions `again` (doc_key, content_version) that it
+    codes again, one keyed read for them all. Each takes the index the batch's
+    `access_groups` rows give its version's group, as `groups` names it; a version whose
+    group the batch does not intern, one the shard does not hold and which admits nobody,
+    gets no code row. A batch, and a replay of its log, codes again
+    `vector_lists.recoded` of its heads and the heads before it, under
+    `vector_lists.group_of` of the same."""
     index = {bytes(r["access_group"]): int(r["group_index"]) for r in rows.get("access_groups", ())}
-    again = vector_lists.recoded(heads, before)
-    found: dict[tuple[bytes, int, int, str], np.ndarray] = {}
+    found: dict[tuple[bytes, int, int, str], ChunkVector] = {}
     if again:
-        for s in await code_store.vectors_of(client, org_id, ns_id, again, models):
-            found[(s.doc_key, s.content_version, s.chunk, s.model)] = s.values
+        for v in await code_store.vectors_of(client, org_id, ns_id, again, models):
+            found[(v.doc_key, v.content_version, v.chunk, v.model)] = v
     for r in rows.get("vectors", ()):
-        key = (bytes(r["doc_key"]), int(r["content_version"]), int(r["chunk"]), str(r["model"]))
-        found[key] = np.asarray(r["vector"], dtype=np.int8)
+        v = ChunkVector(
+            bytes(r["doc_key"]),
+            int(r["content_version"]),
+            int(r["chunk"]),
+            str(r["model"]),
+            np.asarray(r["vector"], dtype=np.int8),
+        )
+        found[(v.doc_key, v.content_version, v.chunk, v.model)] = v
     out = []
-    for (doc_key, cv, chunk, model), values in found.items():
-        group = groups.get((doc_key, cv))
+    for v in found.values():
+        group = groups.get((v.doc_key, v.content_version))
         if group is not None and group in index:
-            out.append(ToCode(doc_key, cv, chunk, model, values, index[group]))
+            out.append(ToCode(v, index[group]))
     return out
 
 
@@ -177,24 +179,14 @@ async def code_rows(
     space with no complete generation."""
     if not chunks:
         return []
-    models = sorted({c.model for c in chunks})
+    models = sorted({c.vector.model for c in chunks})
     centres = await lists.current(client, org_id, ns_id, models)
     out = []
     for model in models:
-        mine = [c for c in chunks if c.model == model]
-        listed = vector_lists.assign(centres[model], np.stack([c.values for c in mine]))
+        mine = [c for c in chunks if c.vector.model == model]
+        listed = vector_lists.assign(centres[model], np.stack([c.vector.values for c in mine]))
         out += [
-            code_store.code_row(
-                org_id,
-                ns_id,
-                model,
-                list_,
-                c.doc_key,
-                c.content_version,
-                c.chunk,
-                sign_code(c.values),
-                c.group_index,
-            )
+            code_store.code_row(org_id, ns_id, c.vector, list_=list_, group_index=c.group_index)
             for c, list_ in zip(mine, listed, strict=True)
         ]
     return out

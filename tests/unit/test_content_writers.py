@@ -331,7 +331,7 @@ class _Fakes:
         self.newest: batch_logs.Log | None = None
         # The shard's groups, its stored vectors and its centres' generations and rows.
         self.groups: dict[bytes, Group] = {GROUP.id: GROUP}
-        self.stored: list[code_store.StoredChunk] = []
+        self.stored: list[vector_lists.ChunkVector] = []
         self.generations: list[vector_lists.Generation] = []
         self.centres: dict[tuple[str, int], vector_lists.Centres] = {}
 
@@ -1985,8 +1985,14 @@ async def test_a_new_epoch_starts_above_every_bucket_of_its_namespace_and_closes
         inserted.append((table, [r["epoch"] for r in rows]))
 
     async def close_epoch(b: cw.Bucket, _shard: Any) -> None:
+        # The largest index is read first: a close may intern above it.
+        assert b.largest == index_range(0).start + 4
         closed.append(b.epoch)
 
+    async def largest_index(*_a: Any) -> int:
+        return index_range(0).start + 4
+
+    monkeypatch.setattr(cw.group_store, "largest_index", largest_index)
     monkeypatch.setattr(shard_writes, "epochs", epochs)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(cw, "close_epoch", close_epoch)
@@ -2200,8 +2206,8 @@ NARROW = Group(b"\x01" * 16, DIRECT, '{"users":["ana@example.com"]}', members=(M
 VALUES = np.array([1, -2, 127], dtype=np.int8)
 
 
-def _stored(version: int = 100, chunk: int = 0) -> code_store.StoredChunk:
-    return code_store.StoredChunk(KEY, version, chunk, MODEL, VALUES)
+def _stored(version: int = 100, chunk: int = 0) -> vector_lists.ChunkVector:
+    return vector_lists.ChunkVector(KEY, version, chunk, MODEL, VALUES)
 
 
 def _bitmaps(f: _Fakes) -> dict[tuple[bytes, Any], tuple[list[int], int]]:
@@ -2322,6 +2328,122 @@ async def test_a_head_that_keeps_its_state_and_group_codes_nothing(fakes: _Fakes
         assert "vectors_of" not in names and "generations" not in names, head
         assert "vector_codes" not in names and "access_principal_groups" not in names, head
         fakes.heads = [_head(100, b.batch | b.epoch << 32)]
+
+
+async def test_a_returned_vector_of_a_version_its_batch_narrows_takes_the_new_groups_index(
+    fakes: _Fakes,
+) -> None:
+    """The version's stored group is not interned again for a vector the batch codes under
+    the group its entry moves the version to."""
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    narrowed = Entry(
+        URI, Op.METADATA, over=Read(100, cb.head_version(1, 1)), content_version=100, group=NARROW
+    )
+    assert await cw._batch(b, [narrowed], [_vector(100)]) == ([None], [True])
+    assert ("stored_groups", [GROUP.id]) not in fakes.calls
+    [interned] = _inserted(fakes)["access_groups"]
+    assert interned["access_group"] == NARROW.id
+    [code] = _inserted(fakes)["vector_codes"]
+    assert code["group_index"] == interned["group_index"]
+
+
+def _first(f: _Fakes, table: str) -> list[dict[str, Any]]:
+    return next(v for n, v in f.calls if n == table)
+
+
+async def test_the_holders_close_codes_a_narrowing_that_did_not_land_under_its_heads_group(
+    fakes: _Fakes,
+) -> None:
+    """The narrowing's code rows landed and its head did not: the close codes the version
+    again under the group of the head it kept, before the next batch, and a close whose
+    code rows fail leaves the batch unclosed, to be closed again whole."""
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.stored = [_stored(chunk=0), _stored(chunk=1)]
+    fakes.fail = "heads"
+    b = _bucket(VECTORS)
+    narrowed = Entry(
+        URI, Op.METADATA, over=Read(100, cb.head_version(1, 1)), content_version=100, group=NARROW
+    )
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.run(b, [narrowed])
+    [narrow] = {c["group_index"] for c in _inserted(fakes)["vector_codes"]}
+    assert b.unclosed is not None
+    failed_at = b.unclosed.at
+    fakes.held = {(KEY, 100): cb.head_version(1, 1)}
+    fakes.fail = "vector_codes"
+    fakes.calls.clear()
+    with pytest.raises(RuntimeError, match="vector_codes insert failed"):
+        await cw.run(b, [_write("doc://b")])
+    assert b.unclosed is not None and b.unclosed.at == failed_at
+    assert "log" not in [n for n, _ in fakes.calls]
+
+    fakes.calls.clear()
+    assert await cw.run(b, [_write("doc://b")]) == [None]
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_marks") < names.index("vector_codes") < names.index("log")
+    [wide] = _first(fakes, "access_groups")
+    assert wide["access_group"] == GROUP.id and wide["group_index"] != narrow
+    codes = _first(fakes, "vector_codes")
+    assert sorted((c["chunk"], c["group_index"]) for c in codes) == [
+        (0, wide["group_index"]),
+        (1, wide["group_index"]),
+    ]
+    bitmaps = {(r["principal"], r["source"]): r for r in _first(fakes, "access_principal_groups")}
+    assert bitmaps[(PRINCIPAL_NAMESPACE, DIRECT)]["row_count"] == 2
+    # The version keeps its head: nothing to withdraw, and only the next batch's log.
+    assert [log.head_version for log in _logs(fakes)] == [cb.head_version(2, 2)]
+
+
+async def test_a_close_codes_nothing_again_for_a_version_whose_head_is_not_live(
+    fakes: _Fakes,
+) -> None:
+    """A restore that did not land: the version stays deleted, and no head check passes the
+    rows it coded."""
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    fakes.stored = [_stored()]
+    fakes.fail = "heads"
+    b = _bucket(VECTORS)
+    restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.run(b, [restore])
+    fakes.held = {(KEY, 100): cb.head_version(1, 1)}
+    fakes.calls.clear()
+    assert await cw.run(b, [_write("doc://b")]) == [None]
+    names = [n for n, _ in fakes.calls]
+    # The close read the version's heads, and coded nothing.
+    assert names.count("heads_of") == 2 and "vector_codes" not in names
+
+
+async def test_a_take_codes_a_narrowing_its_predecessor_left_unlanded_again(
+    fakes: _Fakes,
+) -> None:
+    b = _bucket(VECTORS)
+    b.epoch = 5
+    at = cb.head_version(3, 7)
+    fakes.heads = [_head(100, cb.head_version(2, 1))]
+    fakes.held = {(KEY, 100): cb.head_version(2, 1)}
+    fakes.stored = [_stored()]
+    narrowed = {**_head_row(100, "live"), "head_version": at, "access_group": NARROW.id}
+    payload = cb.payload({"heads": [narrowed]})
+    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    # The mark, the code rows under the kept head's group, then the closing record; the
+    # version has a head, so nothing is withdrawn.
+    assert _tables(fakes) == [
+        "pass_marks",
+        "vector_codes",
+        "access_groups",
+        "access_principal_groups",
+        "log",
+    ]
+    [wide] = _inserted(fakes)["access_groups"]
+    assert wide["access_group"] == GROUP.id
+    [code] = _inserted(fakes)["vector_codes"]
+    assert (code["content_version"], code["group_index"]) == (100, wide["group_index"])
+    [closing] = _logs(fakes)
+    assert (closing.kind, closing.prev_landed) == ("closing", False)
+    assert cb.rows_of(closing.payload).get("heads", []) == []
 
 
 def _generation(generation: int, at: datetime, *, complete: bool = True) -> Any:
