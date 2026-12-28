@@ -27,7 +27,7 @@ import bisect
 import functools
 import re
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any
 
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.py_members import (
@@ -774,7 +774,7 @@ def _reexport_facts(
 
 def py_reexport_target(
     init_path: str, member: str, texts: dict[str, str], present: set[str],
-) -> tuple[str, str] | list[str] | Literal[False] | None:
+) -> tuple[str, str] | list[str] | None:
     """Where a module gets the name it re-exports (the Python form of the
     TypeScript barrel chains; any module, not only a package's
     `__init__.py` — `sqlalchemy.sql.expression` re-exports `and_`): `from
@@ -784,8 +784,7 @@ def py_reexport_target(
     member reached only through star re-exports
     (`from .a import *`) yields the list of module paths the stars name, for
     the caller to match a definition in. None when the text is unknown or
-    the package does not import the name. False when an explicit binding
-    points outside the indexed modules."""
+    the package does not import the name."""
     seen: set[tuple[str, str]] = set()
     path, name = init_path, member
     for _ in range(_REEXPORT_DEPTH):
@@ -808,13 +807,13 @@ def py_reexport_target(
             # `from . import sub as name` / `import a.b as name`: a module, not
             # a definition — the caller resolves member calls on it
             hit = first_present_candidate(path, spec, present)
-            return (hit, "") if hit else False
+            return (hit, "") if hit else None
         hit = first_present_candidate(path, join_spec(spec, imported), present)
         if hit:
             return hit, ""  # `from .pkg import sub`: the name is a submodule
         hit = first_present_candidate(path, spec, present)
         if not hit:
-            return False
+            return None
         if hit not in texts:
             return hit, imported  # a module whose text is unknown: its own definition, or none
         path, name = hit, imported  # any module may re-export; keep following

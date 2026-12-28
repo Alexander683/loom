@@ -2266,7 +2266,7 @@ class _CallResolver:
         )
 
         self.python = True
-        self._py_file = pf
+        self._py_source = pf.source
         self.py_bindings = py_import_bindings(pf)
         self.py_star = py_star_imports(pf)
         present = (lane_context or {}).get("py_present")
@@ -2299,13 +2299,12 @@ class _CallResolver:
 
     def _py_scope_bound(
         self, spec: str, bare: str, candidates: list[tuple[str, str, str]],
-    ) -> tuple[str, str, float] | Literal[False] | None:
+    ) -> tuple[str, str, float] | None:
         """The module-level definition `bare` of the module `spec` names
         (1.0); for a package (`__init__.py`) that does not define it, the one
         definition of that name under the package's directory (0.9: the
         package re-exports it). None when the specifier names no present
-        path or the module has no such definition. False when an explicit
-        re-export has no unique target in the available candidates."""
+        path or the module has no such definition."""
         from server.code.domain.extract.lang_python import module_scope
 
         path = self._py_path_of(spec)
@@ -2333,7 +2332,7 @@ class _CallResolver:
 
     def _py_reexport_bound(
         self, init_path: str, bare: str, candidates: list[tuple[str, str, str]],
-    ) -> tuple[str, str, float] | Literal[False] | None:
+    ) -> tuple[str, str, float] | None:
         """The package's `__init__.py` says where `bare` comes
         from (`from .param_functions import Depends as Depends`); the
         definition there is the binding (1.0). Needs the package texts the
@@ -2344,8 +2343,8 @@ class _CallResolver:
         if not self.py_init_texts:
             return None
         target = py_reexport_target(init_path, bare, self.py_init_texts, self.py_resolved)
-        if target is None or target is False:
-            return target
+        if target is None:
+            return None
         if isinstance(target, list):
             hits = {
                 pair for scope in {module_scope(t) for t in target} if "::" not in scope
@@ -2354,14 +2353,8 @@ class _CallResolver:
         else:
             tpath, declared = target
             if not declared:
-                return False  # a submodule: nothing to call
-            if declared != bare:
-                candidates = self.candidates(declared, declared)
+                return None  # a submodule: nothing to call
             hits = self._pairs(candidates, f"{module_scope(tpath)}::{declared}")
-            # An unread intermediate module can export the same name
-            # again. A rename rules out a package match on the old name.
-            if len(hits) != 1 and (declared != bare or tpath in self.py_init_texts or hits):
-                return False
         if len(hits) == 1:
             cid, cqn = next(iter(hits))
             return cid, cqn, IMPORT_BOUND_CONFIDENCE
@@ -2417,7 +2410,7 @@ class _CallResolver:
             if b is None:
                 hits = {
                     r for spec in self.py_star
-                    for r in [self._py_scope_bound(spec, bare, candidates)] if r
+                    for r in [self._py_scope_bound(spec, bare, candidates)] if r is not None
                 }
                 if len(hits) == 1:
                     cid, cqn, _conf = next(iter(hits))
@@ -2894,33 +2887,61 @@ class _CallResolver:
         }
         self.go_type_aliases.update((lane_context or {}).get("go_type_aliases", {}))
 
+    def _py_renamed_call(
+        self, bare: str, binding: tuple[str, str],
+    ) -> tuple[str, str, float] | Literal[False]:
+        """Require an exact declaration for a bare call to a renamed import."""
+        from server.code.domain.extract.lang_python import first_present_candidate, module_scope
+        from server.code.domain.extract.py_member_reads import unshadowed_imports
+
+        # Other calls can supply the same declaration. Recheck the local
+        # binding even if the per-file candidate table contains the name.
+        imports = self._once(("py unshadowed",), lambda: unshadowed_imports(
+            self.path, self._py_source
+        ))
+        if imports.get(bare) != binding:
+            return False
+        spec, name = binding
+        path = self._py_path_of(spec)
+        if not path:
+            return False
+        hits = self._py_call_pairs(name, module_scope(path))
+        if not hits and path in self.py_init_texts:
+            # Only the direct import's text is available at ingest. Follow
+            # one explicit export without guessing among package namesakes.
+            exports = self._once(("py exports", path), lambda: unshadowed_imports(
+                path, self.py_init_texts[path]
+            ))
+            target = exports.get(name)
+            if not target:
+                return False
+            dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
+            if not dest or dest == path:
+                return False
+            hits = self._py_call_pairs(target[1], module_scope(dest))
+        if len(hits) != 1:
+            return False
+        cid, qualified = next(iter(hits))
+        return cid, qualified, IMPORT_BOUND_CONFIDENCE
+
+    def _py_call_pairs(self, name: str, scope: str) -> set[tuple[str, str]]:
+        rows = self._once(("py callable", name), lambda: [
+            row for row in self.candidates(name, name)
+            if row[2] not in _PY_NOT_CALLABLE and row[2] not in _NEVER_CALLABLE
+        ])
+        return self._pairs(rows, f"{scope}::{name}")
+
     def imported_call(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
     ) -> tuple[str, str, float] | None | bool:
-        """A renamed import can bind a value for a read without making it callable."""
-        bound = self.import_bound(receiver, bare, candidates)
-        if not self.python:
-            return bound
-        member = self.py_bindings.get(bare, ("", ""))[1] if not receiver else ""
-        declared = bound[1].rsplit("::", 1)[-1] if isinstance(bound, tuple) else ""
-        if member and (member != bare or (declared and declared != bare)):
-            # A different call can bring the declared name into the same
-            # candidate table. Check the local binding even on a table hit.
-            from server.code.domain.extract.py_member_reads import unshadowed_imports
-
-            if not isinstance(bound, tuple) or bound[2] != IMPORT_BOUND_CONFIDENCE:
-                return False
-            if bare not in self._once(("py unshadowed",), lambda: unshadowed_imports(
-                self._py_file, self.py_bindings
-            )):
-                return False
-        if isinstance(bound, tuple):
-            values = self._once(("py values", declared), lambda: {
-                row[0] for row in self.candidates(declared, declared) if row[2] in _PY_NOT_CALLABLE
-            })
-            if bound[0] in values:
-                return False
-        return bound
+        """Resolve calls separately from import reads and base types."""
+        if self.python and not receiver:
+            binding = self.py_bindings.get(bare)
+            if binding and binding[1] and binding[1] != bare:
+                return self._once(
+                    ("py renamed", bare), lambda: self._py_renamed_call(bare, binding)
+                )
+        return self.import_bound(receiver, bare, candidates)
 
     def import_bound(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],

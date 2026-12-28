@@ -216,18 +216,18 @@ def _from_imports(nodes: list[ast.AST]) -> dict[str, tuple[str, str] | None]:
     return imports
 
 
-def unshadowed_imports(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
+def unshadowed_imports(path: str, source: str | bytes) -> dict[str, tuple[str, str]]:
     """Names with one import binding and no competing local binding in the file."""
     try:
-        text = pf.source.decode("utf-8")
-        module = symtable(text, pf.path, "exec")
+        text = source.decode("utf-8") if isinstance(source, bytes) else source
+        module = symtable(text, path, "exec")
         tree = ast.parse(text)
         statements = _module_nodes(tree)
     except (SyntaxError, UnicodeDecodeError, RecursionError):
-        return set()
+        return {}
     bindings = _from_imports(statements)
     if "*" in bindings:
-        return set()
+        return {}
     rebound = {
         item.asname or item.name.partition(".")[0]
         for statement in statements
@@ -246,20 +246,20 @@ def unshadowed_imports(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> s
             if row.is_local() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
     return {
-        local
+        local: binding
         for row in module.get_symbols()
-        if (local := row.get_name()) in aliases
+        if (binding := bindings.get(local := row.get_name())) is not None
         and row.is_imported()
         and not row.is_assigned()
         and local not in rebound
-        and bindings.get(local) == aliases[local]
         and not local.startswith("__")
     }
 
 
 def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
     """Only expand a renamed direct call with a unique, unshadowed import."""
-    safe = unshadowed_imports(pf, aliases)
+    imports = unshadowed_imports(pf.path, pf.source)
+    safe = {local for local, pair in aliases.items() if imports.get(local) == pair}
     # Looking up one declared name supplies candidates to every alias of it.
     blocked = {member for local, (_, member) in aliases.items() if local not in safe}
     return {aliases[local][1] for local in safe} - blocked

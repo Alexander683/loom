@@ -208,7 +208,7 @@ def _package_calls(
         None,
         {
             "py_present": set(files),
-            "py_init_texts": {"pkg/__init__.py": files["pkg/__init__.py"].decode()},
+            "py_init_texts": {path: files[path].decode() for path in pf.includes if path in files},
         },
     )
     return [(e.line, e.to_qualified_name, e.confidence) for e in edges if e.edge_kind == "calls"]
@@ -300,3 +300,53 @@ def test_an_unread_intermediate_reexport_can_still_use_the_unique_package_match(
         "app/main.py": b"from pkg import helper\ndef run(): return helper()\n",
     }
     assert _package_calls(files) == [(2, "pkg.impl::helper", 0.9)]
+
+
+@pytest.mark.parametrize(
+    ("statement", "param", "expr"),
+    [
+        ("import pkg", "pkg", "pkg.helper"),
+        ("from pkg import *", "helper", "helper"),
+    ],
+)
+def test_other_import_forms_cannot_enable_a_shadowed_call(
+    statement: str, param: str, expr: str
+) -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import canonical as helper\n",
+        "pkg/impl.py": b"def canonical(): return 1\n",
+        "app/main.py": (
+            f"{statement}\nfrom pkg.impl import canonical\n"
+            f"def run({param}):\n    {expr}()\n    return canonical()\n"
+        ).encode(),
+    }
+    assert _package_calls(files) == [(5, "pkg.impl::canonical", 1.0)]
+
+
+def test_a_star_export_cannot_replace_a_renamed_target_with_a_namesake() -> None:
+    files = {
+        "pkg/__init__.py": b"from .api import canonical as helper\n",
+        "pkg/api.py": b"from .impl import *\n",
+        "pkg/impl.py": b"def helper(): pass\ndef canonical(): return 1\n",
+        "app/main.py": b"import pkg.api\nfrom pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == []
+
+
+def test_a_local_import_cannot_replace_an_external_export() -> None:
+    files = {
+        "pkg/__init__.py": b"from utility import helper\ndef do():\n    from .impl import helper\n    return helper()\n",
+        "pkg/impl.py": b"def helper(): return 1\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == []
+
+
+def test_a_package_attribute_can_take_precedence_over_a_submodule() -> None:
+    files = {
+        "pkg/__init__.py": b"from .api import helper\n",
+        "pkg/api/__init__.py": b"def helper(): return 1\n",
+        "pkg/api/helper.py": b"def other(): return 2\n",
+        "app/main.py": b"from pkg import helper\ndef run(): return helper()\n",
+    }
+    assert _package_calls(files) == [(2, "pkg.api.__init__::helper", 0.9)]
