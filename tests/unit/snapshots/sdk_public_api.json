@@ -3201,6 +3201,10 @@
               "body",
               "options"
             ],
+            "compact": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -5791,6 +5795,9 @@
           "addition",
           "block_key",
           "separator",
+          "on_overflow",
+          "compact_summary",
+          "ttl_seconds",
           "user_id",
           "session_id",
           "run_id",
@@ -5807,6 +5814,21 @@
           "user_id",
           "session_id",
           "agent_id"
+        ],
+        "compact": [
+          "block_key",
+          "replace_prefix_chars",
+          "target_text",
+          "keep_tail_chars",
+          "summary",
+          "ttl_seconds",
+          "user_id",
+          "session_id",
+          "run_id",
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "delete": [
           "block_key",
