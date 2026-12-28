@@ -2139,6 +2139,168 @@ graph tables take a new quantization only at the next embedding rebuild, and unt
 the memory budget prices each at the quantization it declares. A column's codec is held
 in its table's definition, so the run reports it and sets nothing for it.
 
+### Class run: failover, labelled and governance legs
+
+The class run runs three more legs only when `--leg` names them, after every other leg
+and in this order, each beside the load mix with one row under `legs.<leg>.leg` of the
+class report. A leg is `withheld` when a precondition refuses it, the server lacks an op
+or field it needs, a setting it moves changed during the run, or a mix window reached
+the spend cap, which stops the leg there with the misses and figures it recorded,
+`unresolved` when the mix beside one of its parts was withheld (a missed rate, an unread
+spend or an entry that is not built, each named) or could not bound a knowledge read
+against its target, and `fail` on any miss; an error part-way is one more miss on the
+leg's own row, beside the misses it already recorded. A part that a precondition alone
+refuses is withheld while the others run, and the leg then cannot pass:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --leg failover --shape-file shape.json \
+    --leg labelled --leg governance --plan-rates earlier-class-report.json
+```
+
+Add `--dry-run` to the same command to check it first: it sends no request, prints the
+legs in the order they run, the corpus admission and each precondition it can read
+offline (the tokens file, the server URL, the shape file, the earlier report and its
+rates, the ops each extra leg needs), and exits 0 when each holds, else 3: a governance
+leg without `--plan-rates`, or with a report that holds no rates, exits 3.
+
+`failover` needs `--shape-file`, a JSON file that names the deployment's Loom servers,
+source workers, ClickHouse replicas and Keeper nodes by zone, and the argv that stops and
+starts each of them. Without it the leg is withheld and the others run:
+
+```json
+{
+  "name": "acme-three-zone",
+  "kind": "three_zone",
+  "authority": "clickhouse",
+  "servers": [
+    { "name": "loom-a", "zone": "z1", "url": "https://loom-a.example.com" },
+    { "name": "loom-b", "zone": "z2", "url": "https://loom-b.example.com" }
+  ],
+  "source_workers": [{ "name": "worker-a", "zone": "z1" }],
+  "replicas": [
+    {
+      "name": "ch-z1",
+      "zone": "z1",
+      "http": "https://user:pass@ch-z1.example.com:8443",
+      "keeper": "keeper-z1"
+    }
+  ],
+  "keepers": [["keeper-z1", "z1"]],
+  "actions": {
+    "ch-z1": { "stop": ["ops", "stop", "ch-z1"], "start": ["ops", "start", "ch-z1"] },
+    "zone:z1": { "stop": ["ops", "stop-zone", "z1"], "start": ["ops", "start-zone", "z1"] }
+  }
+}
+```
+
+(One replica of three is shown; every server, worker, replica, Keeper node and zone needs
+both actions.) `kind` is `shared` (at least two replicas), `three_zone` (three replicas in
+three zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper
+nodes, one in a zone that holds no replica); `authority` is the memory authority the
+deployment runs, and the leg is withheld when the file names a different authority from
+the one the first server's `/v1/health` reports. The file names at least two servers, and
+one outside each zone the leg stops: the first replica's and, on three zones, the second
+replica's. An unknown or missing key refuses the file, naming it.
+`PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json` checks a
+file offline. Each action runs as its argv with no shell and a 600-second timeout; the
+action of a replica whose host holds a Keeper node stops both. A stop that fails is a miss
+and is followed by the start all the same, since it may have stopped the component, and a
+start that fails fails the leg rather than leaving a component down. `http` is a replica's
+own URL, so a read that must see what that replica holds goes to it alone. Every server
+the file names reports its version from `/v1/health` into the row, so a run with builds
+N-1 and N side by side records both. The leg stops, in turn, a server, a source worker, a
+replica and a zone while probe reads inside a run and probe writes run. The run and its
+reads go under a writer bot the leg mints on namespace `a` (a read-only bot's reads join
+no run), each read naming the run in its `X-Loom-Run-Id` header, and the writes go under
+the load test's `sync` token. The source-worker stop is judged by the sync watermark of a
+source of the bench org assigned to a worker subject that has synced once, read once each
+such source has synced again or `knowledge_source_sync_interval_seconds` and five minutes
+have passed since the worker came back; with none, that stop is `unresolved`. On the
+asynchronous shapes the leg races a token revocation and a confirmed grant to `public` on
+a fresh collection against a zone loss three times, reading the stored grant and its
+journal record where the deployment's memory authority keeps them; these trials need
+`grants.create` with `dry_run` and `preview_sha256`, and without them they alone are
+withheld. It then sets `audit_reads_required` to `all` with the second replica stopped (on
+three zones, that replica's whole zone, Keeper node included), and on two replicas makes a
+revocation, a legal hold and a memory deletion and waits for their governance journal
+records. The probe reads and writes, the receipt reads and the restrictive changes all go
+to `--base-url`, and only the zone-loss trials read through a server the file names
+outside the stopped zone. So `--base-url` must be the endpoint that balances over the
+file's servers and keeps serving through each stop: pointed at the first server, or at an
+endpoint in the first replica's zone, the leg reports lost reads and a missed recovery
+that the deployment would not show. A class is admitted on both memory authorities, so run
+the leg once against a deployment of each.
+
+`labelled` writes the bench org's derived shadows straight into ClickHouse, copies of each
+target's own rows at 10% and then 50% of target and shadow (a target is any document
+namespace of the bench org but a mirror, a code store, a shadow or the org layer `_org`,
+which no call may name, and a name starting `lab-` or `col-`, as the label inputs and the
+collections the legs create are), and their label sets where the server reads them
+(Postgres under its memory authority, which `/v1/health` names), so it needs the label
+sets table and free disk for 1.2 times the corpus. Before the first phase it deletes the
+rows an earlier run copied into those shadows, then in one statement every posting in
+those shadows but the postings of the rows still there, so each phase holds the share it
+names. It reads each copy back: a shadow that holds other than the rows a phase copies
+withholds that phase, naming the share it found, and one short of or past the revoke copy
+withholds that part. To read the vector report it sets `vector_method_clear_share` and
+then `vector_method_report_share` to the lowest values the settings take, waits for two
+passes of the threshold watch, and expects every sampled shadow whose rows reach that
+report share to be listed. It then grants everyone on an input namespace, has a bot read a
+document there and one in a label input and write to each target, and checks that every
+write is stored in its target's shadow carrying the input's removal entry. It copies rows
+with that label and entry into the shadows of the 100 largest targets until they total 10%
+of the largest collection, one copy for both revokes kept under the label and entry it
+carries, then revokes the grant with those targets on a graph and again on the compressed
+scan, and puts each target's documents method back as it found it, while searches for the
+public audience read a fresh collection granted to `public`. It reads `system.query_log`
+on every replica of the Loom cluster (the connected server alone when there is none) for
+the statements of a holder of both inputs, which must read the shadows under the label
+predicate with no removal condition, and checks that a reader who holds the label input
+but not the revoked one is served the bot's writes before the revoke and not after it.
+Beside each part the mix's bot, answer app and peak readers read under tokens minted again
+for their own subjects just before each window, each holding a fixed random half of the
+label inputs, so a shadow's label sets admit part of what each reads. The run's paired
+reads go under a writer bot minted on `a`, against the load test's read-only bot outside
+the run. The leg needs `knowledge.vector_search_report` and the grant preview fields. The
+tokens come from `mint-token` under the `--env` file and the process's `LOOM_` variables
+alone, so they hold the deployment's signing key.
+
+`governance` needs `--plan-rates`, an earlier class report (or a file holding
+`{"rates": {"audit": <rows/s>, "receipts": <rows/s>}}`) whose audit and receipt rates
+seed 92 days of history before the audit chain seals its first window; an earlier
+passing run of the same class also lowers the preview time bound to its own figure. It
+is withheld when the chain has sealed a window, when `compliance_export_max_bytes` is
+not its default, or when the bench org holds fewer namespaces than the class, counted
+without its mirrors and derived shadows. It runs
+last because it erases the largest collection, which the next run loads again. Its
+identifier search runs the shell script `loom erasure speaker preview` prints, so the
+host needs `sh` and `jq`. It also seeds five namespaces of derived memories and documents
+built from the person's items, and of decisions that quote the person and cite one of
+their meetings, recorded with `decision.record` under the decision extractor's identity.
+Such a decision holds no edge of its own: the lineage worker's backfill gives it one to
+the meeting its citation names, and reaches a new namespace only at its next discovery
+read, every six hours. The leg records the decisions as soon as the meetings are stored
+and waits for their edges until six hours and five minutes from then, and after that
+until 30 minutes pass with no new one; it stops sooner once every decision has its edge.
+Only then does it count the extractor's own decisions over the meetings, and fewer than
+it needs withhold the leg before anything is restricted. A person granted admin there
+then restricts the namespaces: the requester, the bench's admin token, names none of
+them, which a restricted namespace requires whatever grant the caller holds (registering
+them made it their admin), so its org-wide view leaves them out, and the receipts must
+count the derived rows in `derived_outside_scope` and the decisions with an edge in
+`decisions_outside_scope`. It spends on top of the load mix's
+`assistant.ask` answers: seeding the person uploads 13,020 meetings and makes about
+40,000 embedded derived-row writes (the extractor's decisions among them) and 20,000
+links, about 8 million embedding tokens at about 200 tokens a row, besides the
+extractor's model calls over the seeded meetings; the report holds the spend against
+`--spend-cap-usd`, read before and after each mix window of every leg, so a leg stops
+at the cap, its seeding counted, and is withheld with what it measured until then. Every
+row it writes is in the bench org, and every setting a leg changes is set back with
+`expected` when the leg ends, so a crashed run leaves at most one stale override, which
+the next run's `expected` refuses.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how

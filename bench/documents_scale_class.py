@@ -117,6 +117,18 @@ until the scope serves it and its build is ready; a scope that keeps serving ano
 method withholds the leg. An exact search that returns nothing for a probe withholds
 its leg.
 
+Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
+`bench/documents_scale_governance.py`), each beside the mix with one row:
+
+- `failover` (`--shape-file`): a Loom server, a source worker, a replica and a zone
+  stopped in turn through the shape file's actions, zone-loss races of a revocation and
+  a grant, required read receipts with a replica stopped, and restrictive changes on two
+  replicas.
+- `labelled`: derived-shadow rows at 10% and 50% of each target, and the revoke of a
+  grant to everyone behind them.
+- `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
+  the class's size. It erases the largest collection, so it runs last.
+
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
 made during the run is never overwritten and every write shows in the settings history.
@@ -162,6 +174,9 @@ Exit 0 when every row that counts passes, 1 on a failed or unresolved row or a s
 left moved, 2 when the server, a token or the store refuses the setup, 3 for a refused
 admission, a withheld run or a run in which no row counts. A row that does not count
 leaves the exit status alone.
+`--dry-run` sends no request: it prints the legs in order, the corpus admission and each
+precondition it can read offline (the tokens file, the server URL, the shape file, the
+earlier report, the ops the extra legs need), and exits 0 when each holds, else 3.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -1102,6 +1117,8 @@ class ClassRun:
     cluster: str = ""
     out: str = ""
     result: dict[str, Any] = field(default_factory=dict)
+    shape_file: Path | None = None  # the failover leg's deployment shape
+    plan_rates: Path | None = None  # the earlier report that seeds the governance leg
     _queries: list[cf.Query] = field(default_factory=list)
     _pool: Any = None
 
@@ -1865,9 +1882,17 @@ def resolved(answer: Mapping[str, Any], method: str) -> str:
 def set_method(
     run: ClassRun, namespace: str, method: str, cls: VectorClass = "documents"
 ) -> dict[str, Any]:
-    """Set the method of the class's scope of the namespace (`configure`), and wait until
-    the scope serves it in phase `ready` (`wait_serving`): the scope's status."""
-    return wait_serving(run, namespace, configure(run, namespace, method, cls), cls)
+    """`set_methods` of one namespace: its scope's status once it serves `method`."""
+    return set_methods(run, [namespace], method, cls)[namespace]
+
+
+def set_methods(
+    run: ClassRun, namespaces: Sequence[str], method: str, cls: VectorClass = "documents"
+) -> dict[str, dict[str, Any]]:
+    """Set the method of the class's scope of each namespace (`configure`), and wait until
+    every scope serves it in phase `ready` (`wait_serving`): each scope's status, by
+    namespace. Every set is sent before the first wait, so their builds queue together."""
+    return wait_serving(run, {ns: configure(run, ns, method, cls) for ns in namespaces}, cls)
 
 
 def configure(run: ClassRun, namespace: str, method: str, cls: VectorClass = "documents") -> str:
@@ -1895,28 +1920,39 @@ def configure(run: ClassRun, namespace: str, method: str, cls: VectorClass = "do
 
 
 def wait_serving(
-    run: ClassRun, namespace: str, serving: str, cls: VectorClass = "documents"
-) -> dict[str, Any]:
-    """The status of the class's scope of the namespace once it serves `serving` in phase
-    `ready`. A move off a graph or clusters keeps them serving until the index build's
-    check of the move passes, so a scan is waited for too. NotBuilt when the server
-    refuses the status, the build or the move fails or does not serve within
-    `run.index_wait_s`, or no worker builds it."""
-    waited = 0.0
+    run: ClassRun, serving: Mapping[str, str], cls: VectorClass = "documents"
+) -> dict[str, dict[str, Any]]:
+    """The status of the class's scope of each namespace of `serving` once it serves the
+    method `serving` names for it in phase `ready`, by namespace. A move off a graph or
+    clusters keeps them serving until the index build's check of the move passes, so a
+    scan is waited for too. NotBuilt when the server refuses a status, a build or a move
+    fails, no worker builds it, or no scope turns ready for `run.index_wait_s`."""
+    ready: dict[str, dict[str, Any]] = {}
+    waited = stalled = 0.0
     while True:
-        status = method_status(run, namespace, cls)
-        phase = status.get("phase")
-        if status.get("serving") == serving and phase == "ready":
-            return status
-        if waited >= run.index_wait_s or phase == "failed":
-            raise NotBuilt(
-                f"{namespace}'s {serving} did not serve within {waited:,.0f} s (serving "
-                f"{status.get('serving')}, phase {phase}, reason {status.get('reason') or '-'})"
-            )
+        # Every pending scope is polled before any is judged stalled: one that turned
+        # ready in this poll resets the stall for the others.
+        polled = {n: method_status(run, n, cls) for n in serving if n not in ready}
+        for namespace, status in polled.items():
+            if status.get("serving") == serving[namespace] and status.get("phase") == "ready":
+                ready[namespace], stalled = status, 0.0
+        for namespace, status in polled.items():
+            phase = status.get("phase")
+            if namespace not in ready and (stalled >= run.index_wait_s or phase == "failed"):
+                raise NotBuilt(
+                    f"{namespace}'s {serving[namespace]} did not serve within {stalled:,.0f} s "
+                    f"(serving {status.get('serving')}, phase {phase}, reason "
+                    f"{status.get('reason') or '-'})"
+                )
+        pending = [n for n in serving if n not in ready]
+        if not pending:
+            return ready
         if idle := worker_idle(run, BUILDERS[cls], grace_s=BUILDER_FIRST_PASS_S - waited):
-            raise NotBuilt(f"{namespace}'s {serving} is not built: {idle}")
+            more = f" and {len(pending) - 1} more" if len(pending) > 1 else ""
+            raise NotBuilt(f"{pending[0]}'s {serving[pending[0]]}{more} is not built: {idle}")
         time.sleep(POLL_S)
         waited += POLL_S
+        stalled += POLL_S
 
 
 # --- the legs -----------------------------------------------------------------------------
@@ -4898,7 +4934,7 @@ def backfill_into(run: ClassRun, put: Put, namespace: str, other: str) -> None:
     put("writes", writes_row(wrote, dsl.BACKFILL_BATCH, mix_withholds(mix)))
     put("search", search_row(mix, got))
     run.charge()
-    status = wait_serving(run, namespace, serving)
+    status = wait_serving(run, {namespace: serving})[namespace]
     table = str(status.get("table") or "")
     pid = partition_of(run.ch, table, namespace)
     misses = intact_misses(
@@ -4929,6 +4965,39 @@ def backfill(run: ClassRun, put: Put) -> None:
         erase_namespace(run, namespace)
 
 
+# The extra legs live in `bench/documents_scale_governance.py`, which imports this module,
+# so each is imported when it runs.
+def failover(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import failover as leg
+
+    leg(run, put)
+
+
+def labelled(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import labelled as leg
+
+    leg(run, put)
+
+
+def governance(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import governance as leg
+
+    leg(run, put)
+
+
+# Run only when named, after every other leg: the governance leg erases the largest
+# collection.
+EXTRA_LEGS: Final = ("failover", "labelled", "governance")
+ALL_LEGS: Final = (*LEGS, *EXTRA_LEGS)
+
+
+def ordered_legs(asked: Sequence[str] | None) -> list[str]:
+    """The legs to run: those asked (every leg but `EXTRA_LEGS` when none is), in the
+    order of `ALL_LEGS`, so the governance leg runs last."""
+    wanted = set(asked or LEGS)
+    return [leg for leg in ALL_LEGS if leg in wanted]
+
+
 # Each leg's measurement, in the order `LEGS` runs them.
 RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "codes-grid": codes_grid,
@@ -4946,6 +5015,9 @@ RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "literal": literal,
     "cold": cold,
     "backfill": backfill,
+    "failover": failover,
+    "labelled": labelled,
+    "governance": governance,
 }
 # The legs that run beside the load mix, which needs the load test's store and tokens.
 MIXED: Final = frozenset(
@@ -4959,6 +5031,7 @@ MIXED: Final = frozenset(
         "literal",
         "cold",
         "backfill",
+        *EXTRA_LEGS,
     }
 )
 
@@ -4967,8 +5040,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
     """Each leg in order, each row kept as it is measured: the worst verdict of the rows
     that count, `withheld` when none counts. A leg the server, the store or the corpus
     cannot serve (`WITHHOLDS`) is withheld naming why; a leg that fails on an error
-    fails its row and the run goes on. At the spend cap the leg in progress and every
-    later one are withheld."""
+    fails its row and the run goes on. At the spend cap the leg in progress, its row
+    keeping the misses and figures it saved, and every later one are withheld."""
     verdicts: list[str] = []
     capped = False
 
@@ -4992,7 +5065,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
             RUNNERS[leg](run, put)
         except SpendCapReached:
             capped = True
-            put("leg", row("withheld", SPEND_CAP))
+            saved = run.result.get("legs", {}).get(leg, {}).get("leg", {})
+            put("leg", {**saved, **row("withheld", SPEND_CAP)})
         except WITHHOLDS as e:
             put("leg", row("withheld", str(e)))
         except Exception as e:  # noqa: BLE001 — one leg's error fails its row, not the others
@@ -5133,6 +5207,38 @@ def run_verdict(run: ClassRun, verdicts: Iterable[str]) -> Verdict:
     return "fail" if run.unrestored else worst(verdicts)
 
 
+def dry_run(args: argparse.Namespace) -> int:
+    """`--dry-run`: the legs in the order they would run, the corpus admission and every
+    precondition read offline, sending no request: 0 when each holds, else 3."""
+    from bench.documents_scale_governance import offline_checks
+
+    legs = ordered_legs(args.leg)
+    corpus = corpus_for(args)
+    refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
+    refusals: list[str] = []
+    print(f"class {args.capacity_class}: {', '.join(legs)}")
+    print(f"corpus {args.corpus} at {args.dim} dimensions: {refusal or 'evidence'}")
+    if refusal and (corpus is None or args.admission or args.apply_settings):
+        refusals.append(refusal)
+    if corpus is not None and not corpus.random and args.corpus_dir is None:
+        refusals.append(f"corpus {corpus.name} needs --corpus-dir")
+    if not (args.base_url or harness_env(args.env).get("LOOM_BASE_URL")):
+        refusals.append("no server: pass --base-url or set LOOM_BASE_URL")
+    try:
+        dsl.read_tokens(args.tokens)
+    except dsl.SetupRefused as e:
+        refusals.append(str(e))
+    extra = [leg for leg in legs if leg in EXTRA_LEGS]
+    for check in offline_checks(extra, args.shape_file, args.plan_rates, args.capacity_class):
+        print(f"{check.leg}: {check.what}" + (f": {check.refusal}" if check.refusal else ""))
+        if check.refusal:
+            refusals.append(f"{check.leg}: {check.refusal}")
+    for why in refusals:
+        print(f"not ready: {why}", file=sys.stderr)
+    print("dry run: no request sent")
+    return 3 if refusals else 0
+
+
 def run_class(args: argparse.Namespace) -> int:
     """The class run from its parsed arguments: the exit status."""
     corpus = corpus_for(args)
@@ -5156,7 +5262,7 @@ def run_class(args: argparse.Namespace) -> int:
     ch = ch_client(env)
     ds.own_document_stores(ch)
     stage_corpus(ch, corpus, args)
-    legs = list(dict.fromkeys(args.leg or LEGS))
+    legs = ordered_legs(args.leg)
     out = args.out or f"bench/out/documents_scale/class-{args.capacity_class}.json"
     run = ClassRun(
         base_url,
@@ -5180,6 +5286,8 @@ def run_class(args: argparse.Namespace) -> int:
         steady_docs_per_hour=args.steady_docs_per_hour,
         out=out,
         result=header(args, corpus, refusal, server),
+        shape_file=args.shape_file,
+        plan_rates=args.plan_rates,
     )
     reads_loaded_store(run)
     run.read_settings()
@@ -5250,7 +5358,28 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--compute-usd-per-hour", type=float, default=0.0, help="the deployment's compute cost"
     )
-    p.add_argument("--leg", action="append", choices=LEGS, help="a leg to run; default: all")
+    p.add_argument(
+        "--leg",
+        action="append",
+        choices=ALL_LEGS,
+        help=f"a leg to run, in the listed order; default: all but {', '.join(EXTRA_LEGS)}",
+    )
+    p.add_argument(
+        "--shape-file",
+        type=Path,
+        help="the failover leg's JSON deployment shape: its servers, workers, replicas, "
+        "Keeper nodes and the argv that stops and starts each",
+    )
+    p.add_argument(
+        "--plan-rates",
+        type=Path,
+        help="an earlier report whose audit and receipt rates seed the governance leg",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the legs and check every precondition offline, sending no request",
+    )
     p.add_argument("--queries", type=int, default=QUERIES, help="held-out probe queries")
     p.add_argument(
         "--index-wait-s", type=float, default=4 * 3600, help="seconds to wait for a graph"
@@ -5291,7 +5420,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        return run_class(args)
+        return dry_run(args) if args.dry_run else run_class(args)
     except (SetupRefused, dsl.SetupRefused) as e:
         print(f"setup refused: {e}", file=sys.stderr)
         return 2
