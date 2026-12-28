@@ -2232,8 +2232,8 @@ async def _admission(
     and an erased namespace's old incarnation are held by no request; one the caller reads
     and the audience does not is noted as the audience's cut (`reach.withheld_namespaces`),
     and the sets naming it are ones the audience withheld (`_caller_admit`,
-    `LabelScope.withhold`). The checks decide which rows a read may
-    show, not a namespace the call acts on, so none is kept for a repeat of the call
+    `LabelScope.withhold`). The checks decide which rows a read may show, not a namespace
+    the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks: scopes built at the same time share the
     check in flight, which runs while any of them awaits it (`_awaited`). A check that
