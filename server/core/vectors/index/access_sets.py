@@ -58,6 +58,8 @@ MIGRATION: Final = 495
 MAX_SET_RANGES: Final = 1024
 # The coded copy's index granularity (`loom.chunk_ivf`): the rows one key range reads at
 # least.
+# not a setting: it is the table's own `index_granularity`, which its migration fixes;
+# any other value misjudges the share of granules the ranges read
 GRANULE_ROWS: Final = 256
 
 # Each mirror's row of set 0, which a sync turn's count writes with the rows no writer
