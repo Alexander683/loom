@@ -331,10 +331,29 @@ def _decls(
             package = _text(items[0])
         if package != _text(items[0]):
             return {}
+        # Importing C imposes the cgo build constraint without a build tag.
+        conditional = variants is not None and (
+            path in variants
+            or any(
+                _child(spec, "path") in ('"C"', "`C`")
+                for child in items
+                if child.type == "import_declaration"
+                for spec in _nodes(child, "import_spec")
+            )
+        )
         for node in items[1:]:
-            if node.type == "type_declaration" and len(_items(node)) == 1:
-                spec = _items(node)[0]
-                name = _child(spec, "name")
+            if node.type == "type_declaration":
+                specs = _items(node)
+                if len(specs) != 1:
+                    # A group cannot verify an individual span, but each
+                    # member can compete with a declaration in another file.
+                    if variants is not None:
+                        for spec in specs:
+                            name = _child(spec, "name")
+                            seen.add(name)
+                            result.pop(name, None)
+                    continue
+                name = _child(specs[0], "name")
                 kind = "struct"
             elif node.type in ("method_declaration", "function_declaration"):
                 name = _child(node, "name")
@@ -360,7 +379,7 @@ def _decls(
             seen.add(tail)
             # A platform-specific declaration can make a name ambiguous, but
             # cannot supply evidence about a build whose target is unknown.
-            if variants is not None and path in variants:
+            if conditional:
                 continue
             for row in catalog._owners.get(name, ()):
                 if (

@@ -233,6 +233,22 @@ def test_helper_must_move_the_same_lookup_result_and_delete_its_old_key(old, new
         {"writer": "//go:build linux\n\n" + _WRITER},
         {"helper": "// +build unix\n\n" + _HELPER},
         {"extra": {"reserve_windows.go": _HELPER}},
+        {"helper": _HELPER.replace("package records", 'package records\nimport "C"\nvar _ C.int')},
+        {
+            "writer": _WRITER.replace(
+                "package records", "package records\nimport (`C`)\nvar _ C.int"
+            )
+        },
+        {
+            "extra": {
+                "type_linux.go": "package records\ntype (\n Other struct{}\n XMLWriter struct{}\n)\n"
+            }
+        },
+        {
+            "extra": {
+                "record_windows.go": "package records\ntype (\n Record = Other\n Other struct{}\n)\n"
+            }
+        },
         {"extra": {"tags.go": "//go:build linux\n\n" + _HELPER}},
         {"extra": {"other_arm.go": "package records\nfunc (*XMLWriter) Render(row *Record) {}\n"}},
         {"extra": {"misc.go": "package records\nvar make = custom\n"}},
