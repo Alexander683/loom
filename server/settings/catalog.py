@@ -3761,6 +3761,24 @@ class KnowledgeSettings(BaseModel):
     # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
     # asks for more candidates keeps that many.
     vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
+    # The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or `i8`;
+    # '' takes the width's. Declared at the class's first table and at the embedding rebuild.
+    vector_hnsw_quantization_documents: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of memories and memory chunks, read as the
+    # documents' is.
+    vector_hnsw_quantization_memory: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of a code branch's chunks and file cards, read
+    # as the documents' is.
+    vector_hnsw_quantization_code: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of conversation turns and session summaries,
+    # read as the documents' is.
+    vector_hnsw_quantization_conversations: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of entity vectors, read as the documents' is.
+    vector_hnsw_quantization_entities: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of tracker items, read as the documents' is.
+    vector_hnsw_quantization_tracker: Literal["", "b1", "i8"] = ""
+    # The quantization of the HNSW graphs of categories, read as the documents' is.
+    vector_hnsw_quantization_other: Literal["", "b1", "i8"] = ""
     # Candidates a search through an HNSW graph, or through an `ivf` namespace's
     # clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at
     # full precision.

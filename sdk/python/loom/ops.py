@@ -14603,6 +14603,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     embedding_coverage: NotRequired[float]
     event_coverage: NotRequired[Optional["EventCoverage"]]
     groups: NotRequired[list[str]]
+    settings: NotRequired[Optional["CodeRepoSettings"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -14670,6 +14671,37 @@ class EventCoverage(TypedDict, total=False):
     setting: NotRequired[str]
     action: NotRequired[str]
     line: NotRequired[str]
+
+
+class CodeRepoSettings(TypedDict, total=False):
+    "What a repository entry says about itself. It holds no token, no path on the server"
+
+    source: Required[Literal["config", "registry"]]
+    remote: NotRequired[str]
+    branch: NotRequired[str]
+    forge: NotRequired[str]
+    depends_on: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    scip_producer: NotRequired[str]
+    scip_extra_producers: NotRequired[list[str]]
+    scip_ts_projects: NotRequired[list[str]]
+    path_prefixes: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    exclude_generated: NotRequired[bool]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[str]
+    embed_reuse_from: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    indexer: NotRequired[str]
+    access_token_stored: NotRequired[bool]
+    applies: NotRequired[
+        dict[str, Literal["at_once", "next_pass", "remove_add", "configuration", "never"]]
+    ]
+    at_default: NotRequired[list[str]]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -30714,6 +30746,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
     identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
+    containers: NotRequired[list["KnowledgeSourceContainer"]]
+    containers_total: NotRequired[int]
+    lagging_container: NotRequired[str]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30848,6 +30883,21 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
     kept_out: NotRequired[Optional[int]]
     depth_cut: NotRequired[Optional[int]]
     cycle_cut: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceContainer(TypedDict, total=False):
+    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+
+    id: Required[str]
+    name: NotRequired[str]
+    health: Required[Literal["ok", "failing", "rate_limited", "no_access", "stopped"]]
+    error: NotRequired[str]
+    synced_through: NotRequired[str]
+    health_since: NotRequired[str]
+    first_seen: NotRequired[str]
+    failures: NotRequired[int]
+    failing_items: NotRequired[int]
+    failing_item_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -31510,6 +31560,7 @@ class OrgSourceRow(TypedDict, total=False):
     last_full_at: NotRequired[str]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    lagging_container: NotRequired[str]
 
 
 class OrgLiveRow(TypedDict, total=False):

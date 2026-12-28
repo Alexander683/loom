@@ -1214,6 +1214,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_CLEAR_SHARE` | `float` | `0.5` | live | Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. |
 | `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE` | `float` | `0.5` | live | Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or version-resolved (at least 100 reads) past which the graph is reported as not helping its searches; a scope that never built its graph is never reported. |
 | `LOOM_VECTOR_HNSW_EF_SEARCH` | `int` | `256` | live | Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_DOCUMENTS` | `'' \| 'b1' \| 'i8'` | `''` |  | The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or `i8`; '' takes the width's. Declared at the class's first table and at the embedding rebuild. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_MEMORY` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of memories and memory chunks, read as the documents' is. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_CODE` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of a code branch's chunks and file cards, read as the documents' is. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_CONVERSATIONS` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of conversation turns and session summaries, read as the documents' is. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_ENTITIES` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of entity vectors, read as the documents' is. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_TRACKER` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of tracker items, read as the documents' is. |
+| `LOOM_VECTOR_HNSW_QUANTIZATION_OTHER` | `'' \| 'b1' \| 'i8'` | `''` |  | The quantization of the HNSW graphs of categories, read as the documents' is. |
 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` | `float` | `8.0` | live | Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at full precision. |
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` | `float` | `0.3` | live | Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan. |
 | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` | `float` | `10.0` | live | How many times its candidates, 1 to 100, a graph read under a filter, or under label removals counted to hide rows, asks for. |

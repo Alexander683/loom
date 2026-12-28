@@ -297,6 +297,14 @@ for question in questions:
     print(paths)
 ```
 
+For a Python function that caches a collection before filtering it,
+name the collection and filter. For example, “Our playlist groups tags
+of music entries during playback. Where is the complete list saved
+for reuse before a tag filter limits the result?” The client checks
+that the function stores the unfiltered list on a cache miss and then
+filters the local value. If the report alone names a file, its name cannot
+establish the order of those operations.
+
 The catalog checks declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
@@ -538,6 +546,15 @@ module. It uses the optional Rust parser and parses at most
 128 KiB in the root file and compares the report and question against
 the other sources. A rival function or a close ranking can leave the
 choice to search. Check the function to verify its behavior.
+
+For a question about a lazy error callback, the Rust check looks for
+an `Option` method that returns the value on `Some` and calls the
+supplied `FnOnce` while constructing the error on `None`. For conditional
+numbering, it checks that a formatter tests for a second item and passes
+the index from `enumerate` to the writer only when that item exists.
+The SDK checks the library root and candidate modules declared directly
+in it, up to 128 KiB in total. The method must match its indexed name
+and line range. Competing matches leave the choice to search.
 
 To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
