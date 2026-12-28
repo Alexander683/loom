@@ -258,3 +258,36 @@ def test_the_stream_read_must_feed_the_forwarded_argument(noise: str) -> None:
         .replace("records = blocks()", noise + "\n        records = blocks()")
     )
     _check({**_FILES, _SOURCE: source}, _QUERY.replace("archive", "download"), (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "condition,selected",
+    [
+        ("pack_frames", True),
+        ("not pack_frames", False),
+        ("False", False),
+        ("enabled and pack_frames", False),
+    ],
+)
+@pytest.mark.parametrize("nested", [True, False])
+def test_a_download_must_be_possible_with_the_flag_enabled(
+    condition: str, selected: bool, nested: bool
+) -> None:
+    src = (
+        _FILES[_SOURCE].replace("Archive", "Response").replace("self.reader", "self.reader.read()")
+    )
+    if nested:
+        src = src.replace(
+            "yield from self.reader.read()",
+            f"if {condition}:\n                yield from self.reader.read()\n            else:\n                yield from self.cache",
+        )
+    else:
+        src = src.replace(
+            "records = blocks()", f"records = blocks() if {condition} else self.cache"
+        )
+    _check(
+        {**_FILES, _SOURCE: src},
+        _QUERY.replace("archive", "download"),
+        (_HELPER,) if selected else (),
+        links=_LINK,
+    )

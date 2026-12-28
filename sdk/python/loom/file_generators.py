@@ -261,27 +261,51 @@ def _caller(fn: ast.FunctionDef, helper: str) -> tuple[str, str] | None:
     return (data, flag) if supplied else None
 
 
-def _reads_stream(fn: ast.FunctionDef) -> bool:
-    """Check only direct yields in the producer, never unrelated nested functions."""
-    pending = list(fn.body)
+def _arms(test: ast.expr, flag: str) -> tuple[bool, ...]:
+    """Which sides of a choice can supply the input when the caller flag is set?"""
+    match test:
+        case ast.Name(name) if name == flag:
+            return (True,)
+        case ast.UnaryOp(ast.Not(), ast.Name(name)) if name == flag:
+            return (False,)
+        case ast.Constant(value):
+            return (bool(value),)
+    if any(isinstance(n, ast.Name) and n.id == flag for n in ast.walk(test)):
+        return ()
+    return (True, False)
+
+
+def _reads_stream(fn: ast.FunctionDef, flag: str) -> bool:
+    """Only count a yield from the producer on a path consistent with the call."""
+    bound = _bindings(fn, namespace_only=True)
+    if bound[flag] or bound["self"] or fn.args.args or fn.args.posonlyargs or fn.args.kwonlyargs:
+        return False
+    pending = [fn.body]
     while pending:
-        stmt = pending.pop()
-        match stmt:
-            case ast.Expr(
-                ast.YieldFrom(
-                    ast.Call(ast.Attribute(ast.Attribute(ast.Name("self"), _), "read" | "stream"))
-                )
-            ):
-                return True
-            case ast.If():
-                pending.extend(stmt.body)
-                pending.extend(stmt.orelse)
-            case ast.Try():
-                pending.extend(stmt.body)
+        for stmt in pending.pop():
+            match stmt:
+                case ast.Expr(
+                    ast.YieldFrom(
+                        ast.Call(
+                            ast.Attribute(ast.Attribute(ast.Name("self"), _), "read" | "stream")
+                        )
+                    )
+                ):
+                    return True
+                case ast.If():
+                    pending.extend(
+                        stmt.body if arm else stmt.orelse for arm in _arms(stmt.test, flag)
+                    )
+                    break
+                case ast.Try():
+                    pending.append(stmt.body)
+                    break
+                case ast.Return() | ast.Raise():
+                    break
     return False
 
 
-def _download(fn: ast.FunctionDef, data: str) -> bool:
+def _download(fn: ast.FunctionDef, data: str, flag: str) -> bool:
     """Follow the forwarded input to a local producer through a possible choice."""
     assigned: dict[str, ast.expr] = {}
     producers: dict[str, ast.FunctionDef] = {}
@@ -295,19 +319,25 @@ def _download(fn: ast.FunctionDef, data: str) -> bool:
                     assigned[name] = expr
                 if name != data:
                     continue
-                choices = (expr.body, expr.orelse) if isinstance(expr, ast.IfExp) else (expr,)
+                choices = (
+                    tuple(expr.body if arm else expr.orelse for arm in _arms(expr.test, flag))
+                    if isinstance(expr, ast.IfExp)
+                    else (expr,)
+                )
                 for choice in choices:
                     call = assigned.get(choice.id) if isinstance(choice, ast.Name) else choice
                     match call:
                         case ast.Call(ast.Name(producer), [], []) if producer in producers:
-                            if _reads_stream(producers[producer]):
+                            if _reads_stream(producers[producer], flag):
                                 return True
     return False
 
 
-def _context(cls: str, fn: ast.FunctionDef, helper: str, data: str, terms: _Terms) -> _Words:
+def _context(
+    cls: str, fn: ast.FunctionDef, helper: str, data: str, flag: str, terms: _Terms
+) -> _Words:
     words = frozenset(terms(f"{cls} {fn.name} {helper}"))
-    if set(terms("response stream")) <= words and _download(fn, data):
+    if set(terms("response stream")) <= words and _download(fn, data, flag):
         return words | frozenset(terms("download"))
     return words
 
@@ -396,7 +426,7 @@ def sites(
                 _digest(guard.field),
                 _digest(data),
                 frozenset(terms(flag)),
-                _context(cls, fn, b.name, data, terms),
+                _context(cls, fn, b.name, data, flag, terms),
                 frozenset((guard.observed, _digest(data))),
             )
         )

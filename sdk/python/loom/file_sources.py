@@ -2198,11 +2198,7 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
-        if (
-            self._generators
-            and (forward := file_generators.request(query, _terms))
-            and all(d.path.endswith(".py") for d in self._documents)
-        ):
+        if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)
         if cached := file_cached_filters.request(query, _terms):
