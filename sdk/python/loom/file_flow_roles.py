@@ -647,6 +647,7 @@ def _assigned_calls(
 
 class Frame(NamedTuple):
     function: ast.FunctionDef
+    initializers: dict[ast.Attribute, ast.Name]
     calls: dict[tuple[str, str], ast.Call | None]
     forwarded: dict[ast.Call, tuple[ast.Call, str, str, _Lookup]]
     parameters: frozenset[str]
@@ -717,12 +718,17 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
                         forwarded[kw.value] = (call, kw.arg, missing, lookup)
-    return Frame(fn, calls, forwarded, parameters, attribute_writes)
+    return Frame(fn, initializers, calls, forwarded, parameters, attribute_writes)
 
 
-def _input_guard(caller: Frame, name: str, call: ast.Call) -> bool:
+def _input_guard(caller: Frame, name: str, call: ast.Call, source: str) -> bool:
     """A local can alias the body, but writing the result later is harmless."""
     if name not in caller.parameters:
+        return False
+    if any(
+        target.attr == source and value.id == name and target.lineno <= call.lineno
+        for target, value in caller.initializers.items()
+    ):
         return False
     body = caller.function.body
     for index, stmt in enumerate(body):
@@ -730,7 +736,7 @@ def _input_guard(caller: Frame, name: str, call: ast.Call) -> bool:
             stmt.end_lineno or stmt.lineno
         ):
             prefix = ast.Module(body=body[:index], type_ignores=[])
-            return not _bindings(prefix)[name]
+            return not _bindings(prefix, namespace_only=True)[name]
     return False
 
 
@@ -764,7 +770,7 @@ def _lookup_terms(
         return frozenset()
     # A local guard can be an alias for the body. Only a distinct,
     # unchanged parameter can be missing independently of that input.
-    if missing and not _input_guard(caller, missing, call):
+    if missing and not _input_guard(caller, missing, call, lookup.source):
         return frozenset()
     # The prior input check ties the encoding to the lookup. Exclude an
     # expression that can change the input before its bytes reach the helper.

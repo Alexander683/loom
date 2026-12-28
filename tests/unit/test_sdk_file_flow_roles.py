@@ -1023,3 +1023,26 @@ def test_a_lookup_can_replace_the_missing_parameter_with_the_result() -> None:
     indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
     code = prefix + "        if stream is None:\n" + indented + "\n        self.result=stream\n"
     _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("setup", "guard", "valid"),
+    [
+        ("", "headers", False),
+        ("self.stream = stream", "stream", True),
+        ("self.buffer = stream", "stream", True),
+        ("stream = content", "stream", False),
+    ],
+)
+def test_a_lookup_needs_the_collection_input_on_the_active_branch(
+    setup: str, guard: str, valid: bool
+) -> None:
+    prefix, body = (
+        _PARAMETERS[_DEST]
+        .replace("fields, content", "headers, content, stream")
+        .replace("dict(fields)", "Fields(headers)")
+        .split("        info =")
+    )
+    indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
+    code = prefix + f"        {setup}\n        if {guard} is None:\n" + indented + "\n"
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if valid else (), links=_LINK)
