@@ -345,6 +345,7 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     return not _mentions_stem(" ".join(subjects), stem)
 
 
+_CONNECTIVES = _COMMON_WORDS | frozenset("and the for per but via are has was its not nor".split())
 _ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
 _OPERATION = re.compile(
     rf"(?:(?:which|what) {_ROLE_NOUN} |"
@@ -375,9 +376,7 @@ def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]
     elif verb.endswith(("xes", "ches", "shes", "zzes")):
         verb = verb[:-2]
     verb = _root(verb)
-    objects = {
-        _root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _COMMON_WORDS
-    }
+    objects = {_root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _CONNECTIVES}
     return verb if objects and names.isdisjoint(objects | {verb}) else ""
 
 
@@ -727,7 +726,7 @@ def _preview_conflict(
             return False
     names = _parts(files[path].rsplit(".", 1)[-1])
     first = next(row for row in rows if row["path"] == path)
-    if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
         names.update(_parts(declaration[0]))
     rivals = (
         _spelling(pair[1], all_words=True)
@@ -880,8 +879,6 @@ def _function_names(row: Mapping[str, Any], *, competing: bool = False) -> tuple
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
     if path.endswith(".py"):
-        # Only the test-backed suggestion needs a complete opening. A partial
-        # declaration still competes with other matches in prose questions.
         if scope != path[:-3].replace("/", ".") or any(
             not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
         ):

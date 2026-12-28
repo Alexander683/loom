@@ -212,3 +212,42 @@ def test_the_report_can_name_both_the_module_and_a_class(language: str) -> None:
     assert eager and deferred
     for local in catalog, eager, deferred:
         assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "    def reconcile_invoice(self, orders):\n        return check(orders)",
+        "    def reconcile_invoice(self, orders): return check(orders)",
+        "    def reconcile_invoice(\n        self, orders\n    ):\n        return check(orders)",
+    ],
+)
+def test_the_winning_owner_can_support_the_action_across_signature_layouts(opening: str) -> None:
+    files = _files("py")
+    page = _preview(tuple(files), sources=files)
+    row = page["results"][0]
+    lines = opening.splitlines()
+    row.update(
+        symbol="src.invoice::OrderValidator::reconcile_invoice",
+        kind="method",
+        start_line=2,
+        end_line=1 + len(lines),
+        body="".join(f"{i}\t{line}\n" for i, line in enumerate(lines[:3], 2)),
+    )
+    query = _REPORT + _ASK
+    assert shortlist(query, "code-a", page) == ("src/invoice.py",)
+    assert tool_files(query, "code-a", page)[1] == ("src/invoice.py",)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_a_preposition_does_not_establish_the_requested_object(language: str) -> None:
+    files = _files(language)
+    name = "src/invoice." + language
+    files[name] = (
+        files[name]
+        .replace("nightly_invoice_reconciliation", "invoice_for_sender")
+        .replace("nightlyInvoiceReconciliation", "invoiceForSender")
+    )
+    question = _REPORT + "Where does the service reject duplicate orders for customers?"
+    assert not _catalog(files).shortlist(question, expected_commit=_COMMIT)
+    assert not shortlist(question, "code-a", _preview(tuple(files), sources=files))
