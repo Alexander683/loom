@@ -198,6 +198,7 @@ from server.knowledge.domain import (
     kinds,
     machine_blocks,
     media,
+    parts,
     recording_scope,
     rolling,
     slack_follow,
@@ -475,6 +476,8 @@ class TurnResult:
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
+    # Embedded parts with their own access that mirrored copies written left out.
+    parts_left_out: int = 0
     # What the secret screen did over the turn's writes: values masked and held, and
     # documents the source's refuse policy kept out (`screening.sync_turn`).
     secrets_masked: int = 0
@@ -3150,17 +3153,23 @@ async def _org_full(org: str, turn: TurnResult) -> bool:
     return turn.org_room is not None and turn.org_room <= 0
 
 
+# A stored copy's mark, set by a turn's list refresh, that it is fetched again at its
+# revision: a widening of its list waits for a write that places its parts for that list.
+REFETCH_KEY = "list_refetch"
+
+
 def unchanged_copy(
     prior: Mapping[str, str] | None, revision: str, uri: str, *, refetch: bool = False
 ) -> bool:
     """Whether the stored copy `prior` is the listed item at `revision` and address
     `uri`, so a turn skips it with no fetch: not when the kind fetches it again all the
-    same (`refetch`), or a narrowed strip rule left it without text the profile now
-    keeps (`mark_refetch`)."""
+    same (`refetch`), a narrowed strip rule left it without text the profile now
+    keeps (`mark_refetch`), or its list refresh marked it (REFETCH_KEY)."""
     return bool(
         not refetch
         and prior
         and not prior.get("boilerplate_refetch")
+        and not prior.get(REFETCH_KEY)
         and prior["source_revision"] == revision
         and prior["source_uri"] == uri
     )
@@ -3629,7 +3638,7 @@ async def _fetch_and_write(
     that its checkout or the write's commit guard finds not green raises
     `mirror_readiness.NotServing`, the turn's wait."""
     try:
-        fetched = await _fetch(token, f, comments=kinds.option(src, "include_comments") is True)
+        fetched = await _fetch_for(src, token, f, permissions)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the checkout read (`_sync_turn`)
     except gdrive.RateLimited:
@@ -3667,7 +3676,7 @@ async def _fetch_and_write(
             log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
         return wait(f, turn, failures.failed_reason("fetch_failed", e), type(e).__name__)
     await require_current(src)
-    extra: dict[str, Any] = {"extraction_coverage": fetched.coverage} if fetched.coverage else {}
+    extra = _fetched_metadata(fetched)
     # A reconversion of a stored copy that held pictures' bytes, compared as the write
     # would store it: without the boilerplate the source's profile strips.
     if stored_content_sha256 and _same_text(
@@ -3729,6 +3738,7 @@ async def _fetch_and_write(
     if written:
         turn.comments_cut += fetched.comments_cut
         turn.comments_unread += fetched.comments_unread
+        turn.parts_left_out += fetched.parts_left_out
     return counted(turn, written)
 
 
@@ -3747,6 +3757,33 @@ def _export_gated(
     gate.remember(reason, seen)
     turn.skipped += 1
     return True
+
+
+async def _fetch_for(
+    src: KnowledgeSource, token: Credential, f: dict[str, Any], permissions: access_list.AccessList
+) -> _Fetched:
+    """`_fetch` of `src`'s file `f`, with its comments when the source takes them: a
+    mirrored copy, read under `permissions`, holds them only where their readers, from the
+    permissions its list read kept on `f`, are exactly the copy's (`parts.inline`)."""
+    if kinds.option(src, "include_comments") is not True:
+        return await _fetch(token, f)
+    if not mirror_synced(src):
+        return await _fetch(token, f, comments="text")
+    from server.knowledge.app import source_sync_mirror  # it builds on this module
+
+    commenters = source_sync_mirror.drive_access(src, f.get("permissions"), comments=True)
+    inline = parts.inline(commenters, permissions)
+    return await _fetch(token, f, comments="inline" if inline else "cut")
+
+
+def _fetched_metadata(fetched: _Fetched) -> dict[str, Any]:
+    """What a write of `fetched` stamps beside the file's own metadata: its extraction
+    coverage, and the parts its text holds placed for its lists, by which a list refresh
+    keeps the copy from a reader the parts' own lists do not admit."""
+    extra: dict[str, Any] = {"extraction_coverage": fetched.coverage} if fetched.coverage else {}
+    if fetched.parts_inline:
+        extra[source_fields.PARTS_INLINE_KEY] = fetched.parts_inline
+    return extra
 
 
 def _export_meta(
@@ -3933,6 +3970,10 @@ class _Fetched:
     # comments could not be read, and the text holds none.
     comments_cut: bool = False
     comments_unread: bool = False
+    # The parts with their own access the text leaves out (`parts.cut`), and the ids of
+    # those it holds, placed for the lists it is written with.
+    parts_left_out: int = 0
+    parts_inline: str = ""
 
 
 def _extracted_as(f: dict[str, Any]) -> tuple[str | None, str]:
@@ -3990,23 +4031,41 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     return supported
 
 
-async def _fetch(token: Credential, f: dict[str, Any], *, comments: bool = False) -> _Fetched:
+# How `_fetch` takes a file's comments: not at all (""), as text every reader of the copy
+# reads ("text"), or as a part of a mirrored copy (`parts.inline`), kept inline and named
+# in `parts_inline` ("inline") or cut whole ("cut").
+_Comments = Literal["", "text", "inline", "cut"]
+
+
+async def _fetch(token: Credential, f: dict[str, Any], *, comments: _Comments = "") -> _Fetched:
     """The file as Markdown, with its bytes when it is an uploaded file (`_servable`).
     With `comments`, the text of any file but a meeting export ends with the file's
     comments (`convert.comments_section`), after the converted text so its passages
-    keep their offsets. A rate limit on the comments stops the turn as the file's own
-    would; any other failure leaves them out, and the file is written without them."""
+    keep their offsets, or, when they are cut, with the placeholder that stands for them
+    (`parts.cut`). A rate limit on the comments stops the turn as the file's own would;
+    any other failure leaves them out, and the file is written without them."""
     fetched = await _converted(token, f)
     if not comments or fetched.ingested_format == "transcript":
         return fetched
     try:
-        found, more = await gdrive.comments(token, str(f["id"]))
+        # Comments that are cut are read to the first, which says whether there is one
+        # to leave out and count.
+        found, more = await gdrive.comments(
+            token, str(f["id"]), limit=1 if comments == "cut" else gdrive.COMMENTS_MAX
+        )
     except gdrive.RateLimited:
         raise
     except gdrive.VendorError:
         return dataclasses.replace(fetched, comments_unread=True)
+    if comments == "cut":
+        if not found:
+            return fetched
+        return dataclasses.replace(fetched, content=parts.cut(fetched.content), parts_left_out=1)
     section = convert.comments_section(found, cut=more)
-    return dataclasses.replace(fetched, content=fetched.content + section, comments_cut=more)
+    inline = parts.COMMENTS if comments == "inline" and section else ""
+    return dataclasses.replace(
+        fetched, content=fetched.content + section, comments_cut=more, parts_inline=inline
+    )
 
 
 async def _converted(token: Credential, f: dict[str, Any]) -> _Fetched:
@@ -4790,6 +4849,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         skipped=turn.skipped,
         comments_cut=turn.comments_cut,
         comments_unread=turn.comments_unread,
+        parts_left_out=turn.parts_left_out,
         secrets_masked=turn.secrets_masked,
         secrets_held=turn.secrets_held,
         documents_refused=turn.documents_refused,
