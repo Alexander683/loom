@@ -479,6 +479,14 @@ def entity_seed(address: str, namespace: str, shown_namespace: str) -> SeedRef:
     return SeedRef(namespace, address, address, shown_namespace, ())
 
 
+def board_seed(org: str, address: str, namespace: str) -> SeedRef:
+    """The seed of the board at the canonical `address` (`github_boards.board_at`), read
+    in `namespace`: linked by its address's key alone, since no item stands for a board
+    to own an alias, and stored at no address, so every row read from it has its owner
+    checked."""
+    return SeedRef(namespace, "", address, namespace, (key(org, address),))
+
+
 # --- Resolving the other ends ----------------------------------------------------------
 
 

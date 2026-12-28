@@ -5071,8 +5071,9 @@ settings:
 
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
   # `relation_attributes_max`. Also the most a link of a relation with an attribute
-  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
-  # [live]
+  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and
+  # the most a search's `linked_to.attributes` names, more refused with
+  # `limit_exceeded`. [live]
   # knowledge_relation_attributes_max: 16
 
   # The link rows one item may own over all its asserters, 100 to 20,000. Past it a

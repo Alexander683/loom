@@ -10588,6 +10588,28 @@ pub enum LinkedToAuthority {
     All,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum LinkedToAttributesValue {
+    Variant0(String),
+    Variant1(Vec<String>),
+}
+impl<'de> Deserialize<'de> for LinkedToAttributesValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Vec<String>>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for LinkedToAttributesValue",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LinkedTo {
@@ -10616,6 +10638,12 @@ pub struct LinkedTo {
         deserialize_with = "present_value"
     )]
     pub authority: Option<LinkedToAuthority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attributes: Option<Option<std::collections::HashMap<String, LinkedToAttributesValue>>>,
 }
 impl LinkedTo {
     pub fn new(address: impl Into<String>) -> Self {
@@ -10625,6 +10653,7 @@ impl LinkedTo {
             relations: None,
             direction: None,
             authority: None,
+            attributes: None,
         }
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
@@ -10649,6 +10678,17 @@ impl LinkedTo {
     }
     pub fn authority(mut self, authority: LinkedToAuthority) -> Self {
         self.authority = Some(authority);
+        self
+    }
+    pub fn attributes(
+        mut self,
+        attributes: std::collections::HashMap<String, LinkedToAttributesValue>,
+    ) -> Self {
+        self.attributes = Some(Some(attributes));
+        self
+    }
+    pub fn attributes_null(mut self) -> Self {
+        self.attributes = Some(None);
         self
     }
 }

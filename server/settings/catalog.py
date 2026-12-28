@@ -4477,7 +4477,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
     # The most typed attributes one relation declares, 1 to 64; more is refused with 422
     # `relation_attributes_max`. Also the most a link of a relation with an attribute
-    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
+    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and
+    # the most a search's `linked_to.attributes` names, more refused with `limit_exceeded`.
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )

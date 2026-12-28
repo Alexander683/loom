@@ -403,7 +403,9 @@ class ValidationError(LoomServerError):
     `link_filter_address` and `field` `linked_to.address` for an address no link can
     name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
     `limit` for an item with more links, or more candidate documents holding a link,
-    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
+    than that setting, the same with `field` `linked_to.attributes` and `setting`
+    `knowledge_relation_attributes_max` for more `linked_to.attributes` than that
+    setting, and `link_filter_candidates` and `field` `not_linked` for a search
     with more candidate documents than one `not_linked` reads, or whose mirrored copies
     take longer to read than one read may run; the message names the narrowing to send, and
     nothing was searched. A read that takes `fields` answers it with `reason`

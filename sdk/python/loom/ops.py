@@ -29116,13 +29116,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
 
 
 class LinkedTo(TypedDict, total=False):
-    "Keep only documents with a link to the item at `address`."
+    "Keep only documents with a link to the item or board at `address`."
 
     address: Required[str]
     namespace: NotRequired[Optional[str]]
     relations: NotRequired[Optional[list[str]]]
     direction: NotRequired[Literal["out", "in", "both"]]
     authority: NotRequired[Literal["strong", "all"]]
+    attributes: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
 
 
 class NotLinked(TypedDict, total=False):

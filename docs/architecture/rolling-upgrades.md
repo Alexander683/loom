@@ -24666,6 +24666,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate does
      not check this rule.
 
+994. **A search's `linked_to` reads a board and matches link attributes** (no
+     migration; wire change; nothing stored). N's `linked_to` takes `attributes`, the
+     values a link's attributes hold, with `relations`, and at a board's address,
+     `github://<owner>/projects/<n>`, reads the board's links, where no item is stored.
+     N-1's `linked_to` takes no unknown key, so it refuses a filter that sends
+     `attributes` with 422 `VALIDATION_FAILED` and searches nothing, a later page's call
+     too, by its cursor or a parked page's `next`, which sends the arguments again: no
+     replica answers such a filter unfiltered by its attributes. N-1 keeps no document
+     for a `linked_to` at a board's address, as for any address no item is stored at, so
+     the same search answers the board's items on N and an empty page on N-1 until N-1
+     stops serving. A filter that sends no `attributes` dumps without the field
+     (`exclude_if`), so a cursor's digest of it is the same on both builds and a cursor
+     either issued reads on the other. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_link_filters.py` and `tests/unit/test_search_link_terms.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

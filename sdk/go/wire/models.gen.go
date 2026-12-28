@@ -17403,11 +17403,12 @@ type LinkedRun struct {
 
 // LinkedTo is a model used by Loom operations.
 type LinkedTo struct {
-	Address   string             `json:"address"`
-	Namespace Optional[string]   `json:"namespace,omitempty"`
-	Relations Optional[[]string] `json:"relations,omitempty"`
-	Direction *string            `json:"direction,omitempty"`
-	Authority *string            `json:"authority,omitempty"`
+	Address    string                               `json:"address"`
+	Namespace  Optional[string]                     `json:"namespace,omitempty"`
+	Relations  Optional[[]string]                   `json:"relations,omitempty"`
+	Direction  *string                              `json:"direction,omitempty"`
+	Authority  *string                              `json:"authority,omitempty"`
+	Attributes Optional[map[string]json.RawMessage] `json:"attributes,omitempty"`
 }
 
 // LinksRequest is a model used by Loom operations.

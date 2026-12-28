@@ -1104,7 +1104,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `reply_chars`         | yes    | At most this many characters in the reply.                                                        |
 | `format`              | yes    | `table` sends each section's hits as columns and rows.                                            |
 | `live`                | yes    | Also search the asker's connected sources.                                                        |
-| `linked_to`           | yes    | Only documents with a visible link to one item, `direction` read from the item's side.            |
+| `linked_to`           | yes    | Only documents with a visible link to one item or board, `direction` read from its side.          |
 | `not_linked`          | yes    | Only documents with no visible link of these relations, `direction` read from the document's.     |
 | `facets`              | yes    | Only knowledge items whose facets match; the other sections are skipped.                          |
 | `facet_counts`        | yes    | Facet fields counted over every readable item that passes the filters.                            |
@@ -1185,8 +1185,8 @@ sentence does. Every option of `links`, `authority`, `cursor`, `as_of` and `deri
 included, is served when sent, and a value past a bound is refused by name. A read serves
 strong links unless `authority` is `all`. `loom_search` lists its `linked_to` and
 `not_linked` the same way: the sentence of `linked_to` names `address`, `namespace`,
-`relations` and `direction`, and that of `not_linked` names `relations` and `direction`,
-which it requires. `authority` is served on both when sent
+`relations`, `direction` and `attributes`, and that of `not_linked` names `relations` and
+`direction`, which it requires. `authority` is served on both when sent
 ([link filters](../features/knowledge.md#link-filters)). Its `facets` is listed as an
 object alone too: the sentence names a value, a list and `{gte, lte}`, the forms a
 field's condition takes
@@ -1330,12 +1330,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
-| `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
-| `all`, `standard` | 89 | 149,434 | 149.4 | 37,358 |
-| `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
-| `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
-| `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
+| `readonly`, `standard` | 54 | 74,461 | 74.5 | 18,615 |
+| `assistant`, `standard` | 39 | 73,641 | 73.6 | 18,410 |
+| `all`, `standard` | 89 | 149,745 | 149.7 | 37,436 |
+| `context`, `standard` | 4 | 12,863 | 12.9 | 3,215 |
+| `core+context`, `standard` | 11 | 30,526 | 30.5 | 7,631 |
+| `coding+context`, `standard` | 26 | 51,643 | 51.6 | 12,910 |
 
 Other combinations of the selectors:
 
@@ -1344,18 +1344,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
-| `assistant`, `compact` | 39 | 58,443 | 58.4 | 14,610 |
-| `all`, `compact` | 89 | 111,011 | 111.0 | 27,752 |
-| `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
-| `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
-| `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 726,718 | 726.7 | 181,679 |
+| `readonly`, `compact` | 54 | 57,631 | 57.6 | 14,407 |
+| `assistant`, `compact` | 39 | 58,895 | 58.9 | 14,723 |
+| `all`, `compact` | 89 | 111,237 | 111.2 | 27,809 |
+| `context`, `compact` | 4 | 10,966 | 11.0 | 2,741 |
+| `core+context`, `compact` | 11 | 22,056 | 22.1 | 5,514 |
+| `coding+context`, `compact` | 26 | 39,567 | 39.6 | 9,891 |
+| `all`, `full` | 89 | 727,029 | 727.0 | 181,757 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,289 | 172.3 | 43,072 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,324 | 173.3 | 43,331 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,600 | 172.6 | 43,150 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,316 | 97.3 | 24,329 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,373 | 44.4 | 11,093 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,635 | 173.6 | 43,408 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

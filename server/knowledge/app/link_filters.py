@@ -1,13 +1,14 @@
 """A search's link filters as the documents its legs keep or leave out
 (docs/architecture/links.md#filters).
 
-`linked_to` keeps the documents a visible link reaches from the item it names, and
-`not_linked` leaves out each candidate document that holds a visible link of its
-relations. Both read links as a links read serves them (`item_links_read.node_links`),
-under the one authority rule: a link counts only when the reader reads the item that
-asserts it and both its ends, so a link an unreadable item asserts neither keeps nor
-leaves out a document, and no refusal counts one. A search compiles them once, before
-any leg reads, and refuses past a bound rather than filter part of what it names: past
+`linked_to` keeps the documents a visible link reaches from the item or board it names,
+a link whose attributes hold the values it names when it names any, and `not_linked`
+leaves out each candidate document that holds a visible link of its relations. Both read
+links as a links read serves them (`item_links_read.node_links`), under the one
+authority rule: a link counts only when the reader reads the item that asserts it and
+both its ends, so a link an unreadable item asserts neither keeps nor leaves out a
+document, and no refusal counts one. A search compiles them once, before any leg reads,
+and refuses past a bound rather than filter part of what it names: past
 `knowledge_links_traverse_max_nodes` links of the item or candidates holding one, or
 past the candidates one `not_linked` reads, it answers 422 with the narrowing to send.
 The candidates are the documents of the namespaces searched and the mirrored copies a
@@ -51,11 +52,12 @@ from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import canonical, strip_mirror
 from server.knowledge.domain.date_range import date_filters
-from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTerms
+from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTerms, LogicalLink
+from server.knowledge.domain.kinds import github_boards
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import source_id_tag
 from server.knowledge.store import item_links as store
-from server.settings import LINK_NODES_MAX_SETTING, settings
+from server.settings import LINK_NODES_MAX_SETTING, RELATION_ATTRIBUTES_MAX_SETTING, settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.source_access import ReadPlan
@@ -100,13 +102,13 @@ async def compile_link_filters(
 ) -> LinkFilterTerms:
     """`input`'s link filters over the documents its search reads, of `namespaces` and
     the sources `selection` keeps. A relation the addressed namespace's registry does not
-    know, or an address no link can name, is refused before any link read. An item the
-    caller cannot read, or none at `linked_to`'s address, reaches nothing, as one with no
-    links does. A row stored under a derived rule's name of the addressed namespace is no
-    link: a rule's links are computed at read, so a filter naming one matches none. With
-    `among`, the documents a later page of the search serves again, `not_linked` reads
-    their links alone, under no bound: the page's first answer kept them under the
-    bounds."""
+    know, an address no link can name, or more `linked_to.attributes` than a link carries
+    is refused before any link read. An item the caller cannot read, or none at
+    `linked_to`'s address, reaches nothing, as one with no links does. A row stored under
+    a derived rule's name of the addressed namespace is no link: a rule's links are
+    computed at read, so a filter naming one matches none. With `among`, the documents a
+    later page of the search serves again, `not_linked` reads their links alone, under no
+    bound: the page's first answer kept them under the bounds."""
     lt, nl = input.linked_to, input.not_linked
     if lt is None and nl is None:
         return LinkFilterTerms()
@@ -115,6 +117,7 @@ async def compile_link_filters(
         ix = await load_relations(input.org, input.namespace)
         if lt is not None:
             _check_address(lt.address)
+            _check_attributes(lt)
         lt_pairs = _pairs(ix, lt, "linked_to")
         nl_pairs = _pairs(ix, nl, "not_linked")
         skip = ix.derived_names
@@ -166,6 +169,19 @@ def _check_address(address: str) -> None:
         ) from None
 
 
+def _check_attributes(lt: LinkedTo) -> None:
+    limit = settings.knowledge_relation_attributes_max
+    if lt.attributes is not None and len(lt.attributes) > limit:
+        raise ValidationError(
+            f"linked_to.attributes: more attributes than a link carries ({limit}, setting "
+            f"{RELATION_ATTRIBUTES_MAX_SETTING}); name fewer",
+            reason="limit_exceeded",
+            field="linked_to.attributes",
+            setting=RELATION_ATTRIBUTES_MAX_SETTING,
+            limit=limit,
+        )
+
+
 async def _item_namespace(input: KnowledgeSearchInput, lt: LinkedTo) -> str | None:
     """The namespace `linked_to` reads its item in: the addressed one when unset, else
     the one it names (`@me` the caller's personal collection), gated as a read of its
@@ -196,11 +212,12 @@ async def _linked_to(
     limit: int,
     plans: list[ReadPlan],
 ) -> tuple[Address, ...]:
-    """The live documents the visible links of the item at `lt.address` reach, none
-    stored under a relation `skip` names, each the copy the read resolved its end to. The
-    item's namespace widens `scope` for this read alone, so the links `not_linked` counts
-    do not depend on it, and the plan of the widened scope joins `plans`. More than
-    `limit` links refuse; an entity end is no document."""
+    """The live documents the visible links of the item or board at `lt.address` reach
+    whose attributes hold `lt.attributes`, none stored under a relation `skip` names, each
+    the copy the read resolved its end to. The item's namespace widens `scope` for this
+    read alone, so the links `not_linked` counts do not depend on it, and the plan of the
+    widened scope joins `plans`. More than `limit` links refuse, counted before the
+    attributes are matched; an entity end is no document."""
     at = await _item_namespace(input, lt)
     if at is None:
         return ()
@@ -208,11 +225,9 @@ async def _linked_to(
         also = {*scope.namespaces, at}
         scope = await item_links_read.scope_for(scope.org, input.namespace, also=also)
         plans.append(scope.plan)
-    forms = [(at, form) for form in document_addresses(lt.address)]
-    seeds, _ = await item_links_read.seed_refs(scope, forms)
-    if not seeds:
+    seed = await _seed(scope, lt.address, at)
+    if seed is None:
         return ()
-    seed = seeds[0]
     terms = item_links_read.authority_terms(scope, lt.authority)
     got = (
         await item_links_read.node_links(
@@ -230,10 +245,37 @@ async def _linked_to(
         raise _past_nodes(
             "linked_to", "the item has more links", "name relations or a direction", limit
         )
-    reached = (got.resolved.get(link.link) for link in got.links)
+    links = got.links if lt.attributes is None else _holding_values(got.links, lt.attributes)
+    reached = (got.resolved.get(link.link) for link in links)
     return tuple(
         sorted({(end.namespace, end.source_uri) for end in reached if end and end.state == "live"})
     )
+
+
+async def _seed(scope: LinkScope, address: str, at: str) -> SeedRef | None:
+    """What `linked_to` reads the links of: the board at a board's address, which no item
+    stands for, else the item at `address` in namespace `at` the reader may read live;
+    None for none."""
+    board = canonical(address)
+    if github_boards.board_at(board) is not None:
+        return item_links_read.board_seed(scope.org, board, at)
+    seeds, _ = await item_links_read.seed_refs(
+        scope, [(at, f) for f in document_addresses(address)]
+    )
+    return seeds[0] if seeds else None
+
+
+def _holding_values(
+    links: Sequence[LogicalLink], wanted: Mapping[str, str | list[str]]
+) -> list[LogicalLink]:
+    """Those of `links` whose attributes hold each value of `wanted` exactly, or one value
+    of a list."""
+    allowed = {name: {v} if isinstance(v, str) else set(v) for name, v in wanted.items()}
+    return [
+        link
+        for link in links
+        if all(link.attributes.get(name) in values for name, values in allowed.items())
+    ]
 
 
 def _candidates(

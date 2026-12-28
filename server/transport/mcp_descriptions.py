@@ -187,7 +187,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ),
     ("loom_search", "linked_to"): (
         "Only documents linked to an item: address, namespace, relations (a list), direction "
-        "(read from the address)."
+        "(from it), attributes."
     ),
     ("loom_search", "not_linked"): (
         "Only documents with no link of relations (a list) in direction (read from the "

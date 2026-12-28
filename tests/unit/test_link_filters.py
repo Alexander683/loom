@@ -1,7 +1,7 @@
 """A search's link filters: `linked_to` keeps the documents a visible link reaches from
-the item it names, `not_linked` leaves out each candidate that holds a visible link of
-its relations, and each refuses past a bound with the narrowing to send rather than filter
-part of what it names."""
+the item or board it names, of the attributes it names, `not_linked` leaves out each
+candidate that holds a visible link of its relations, and each refuses past a bound with
+the narrowing to send rather than filter part of what it names."""
 
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import decision_address, key
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.item_links import LINEAGE_ASSERTER, RowPosition
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, RowPosition, board_asserter
+from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.knowledge.store.item_links import CandidateFilter
 from server.memory.app import decision_ends, records
 from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
@@ -265,6 +266,60 @@ async def test_linked_to_keeps_live_documents_and_no_entity(world: FilterWorld) 
 
     assert await linked(address=ISSUE) == (("pub", FIX),)
     assert await linked(address="docs/none.md") == ()
+
+
+async def test_linked_to_keeps_the_links_whose_attributes_hold_the_values_named(
+    world: FilterWorld,
+) -> None:
+    """Fails when `linked_to.attributes` keeps a link whose attribute differs or is
+    absent, or leaves out one whose attribute is one value of a list."""
+    world.doc(ISSUE)
+    held = {"docs/a.md": {"status": "open"}, "docs/b.md": {"status": "closed", "rank": "1"}}
+    for uri, attributes in {**held, "docs/c.md": {}}.items():
+        world.doc(uri)
+        world.link(ISSUE, ISSUE, uri, relation="mentions", attributes=attributes)
+
+    async def kept(**attributes: Any) -> tuple[tuple[str, str], ...] | None:
+        return await linked(address=ISSUE, relations=["mentions"], attributes=attributes)
+
+    assert await kept(status="open") == (("pub", "docs/a.md"),)
+    assert await kept(status="triage") == ()
+    assert await kept(status=["open", "closed"]) == (("pub", "docs/a.md"), ("pub", "docs/b.md"))
+    assert await kept(rank="1") == (("pub", "docs/b.md"),)
+    assert await kept(status="closed", rank="2") == ()  # every name must hold
+    assert await kept(status="Open") == ()  # exact text
+
+
+BOARD = board_address(BoardId("acme", 7))
+
+
+async def test_linked_to_reads_the_links_of_a_board_no_item_stands_for(
+    world: FilterWorld,
+) -> None:
+    """Fails when `linked_to` at a board's address, where no document is stored, keeps
+    nothing, keeps a member whose status differs, or counts a member link whose asserting
+    item the reader cannot read."""
+    asserter = board_asserter("issues/acme/7")
+    for ns, uri, status in (
+        ("pub", "issues/1.md", "Blockers"),
+        ("pub", "issues/2.md", "Done"),
+        ("restricted", "issues/3.md", "Blockers"),
+    ):
+        world.doc(uri, ns=ns)
+        attributes = {"status": status, "field.PVTF_points": "3"}
+        world.link(
+            uri, uri, BOARD, ns=ns, relation="member_of", asserter=asserter, attributes=attributes
+        )
+    board = {"address": BOARD, "relations": ["member_of"]}
+
+    assert await linked(**board) == (("pub", "issues/1.md"), ("pub", "issues/2.md"))
+    assert await linked(**board, attributes={"status": "Blockers"}) == (("pub", "issues/1.md"),)
+    assert await linked(**board, direction="out") == ()
+    world.reach.add("restricted")
+    assert await linked(**board, attributes={"status": "Blockers"}) == (
+        ("pub", "issues/1.md"),
+        ("restricted", "issues/3.md"),
+    )
 
 
 async def test_a_mirrored_end_is_kept_as_the_one_copy_it_resolves_to(world: FilterWorld) -> None:
@@ -1153,6 +1208,7 @@ def test_the_feature_page_names_each_bound_and_its_narrowing() -> None:
     section = page.split("\n### Link filters\n", 1)[1].split("\n### ", 1)[0]
     text = " ".join(section.replace("`", "").split())
     assert "knowledge_links_traverse_max_nodes" in text
+    assert "knowledge_relation_attributes_max" in text
     assert "relations or a direction" in text  # linked_to's narrowing
     assert f"narrow the search by {NARROW}" in text  # not_linked's
     assert "link_filter_candidates" in text
@@ -1185,6 +1241,40 @@ async def test_an_unknown_relation_is_refused_before_any_read(
     with pytest.raises(ValidationError) as refused:
         await search(**sent)
     assert refused.value.extra == {"reason": "relation_unknown", "field": field}
+    assert world.pages == [] and world.candidate_reads == []
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [{}, {"status": []}, {"status": [str(i) for i in range(101)]}, {"": "open"}, {"s": ""}],
+    ids=["none", "empty-list", "101-values", "blank-name", "blank-value"],
+)
+def test_attributes_are_bounded(attributes: dict[str, Any]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        LinkedTo(address=ISSUE, relations=["mentions"], attributes=attributes)
+
+
+def test_attributes_need_the_relations_they_belong_to() -> None:
+    with pytest.raises(pydantic.ValidationError, match="send relations with them"):
+        LinkedTo(address=ISSUE, attributes={"status": "open"})
+    sent = LinkedTo(address=ISSUE, relations=["mentions"], attributes={"status": ["a", "b"]})
+    assert sent.attributes == {"status": ["a", "b"]}
+
+
+async def test_more_attributes_than_a_link_carries_are_refused_before_any_read(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_relation_attributes_max", 2)
+    many = {"address": ISSUE, "relations": ["mentions"], "attributes": dict.fromkeys("abc", "1")}
+
+    with pytest.raises(ValidationError) as refused:
+        await search(linked_to=many)
+    assert refused.value.extra == {
+        "reason": "limit_exceeded",
+        "field": "linked_to.attributes",
+        "setting": "knowledge_relation_attributes_max",
+        "limit": 2,
+    }
     assert world.pages == [] and world.candidate_reads == []
 
 
