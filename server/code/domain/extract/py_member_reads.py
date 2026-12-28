@@ -221,6 +221,22 @@ class CallBindings(NamedTuple):
     definitions: frozenset[str]
 
 
+def _binding_nodes(tree: ast.Module) -> list[ast.AST]:
+    """Visit expressions evaluated in the module, including defaults and bases."""
+    nodes: list[ast.AST] = list(tree.body)
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            nodes.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.stmt))
+        elif isinstance(node, ast.Lambda):
+            nodes.append(node.args)
+        elif isinstance(node, ast.comprehension):
+            # The iteration target belongs to the comprehension.
+            nodes.extend((node.iter, *node.ifs))
+        else:
+            nodes.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
 def _definitions(
     statements: list[ast.AST], module: SymbolTable, children: list[SymbolTable],
 ) -> frozenset[str]:
@@ -231,14 +247,6 @@ def _definitions(
     )
     assigned = _global_rebindings(children)
     for node in statements:
-        # Defaults, decorators and bases run while the module is loading.
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            for part in ast.iter_child_nodes(node):
-                if not isinstance(part, ast.stmt):
-                    assigned.update(
-                        n.target.id for n in ast.walk(part)
-                        if isinstance(n, ast.NamedExpr) and isinstance(n.target, ast.Name)
-                    )
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             assigned.add(node.id)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
@@ -258,7 +266,7 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
         text = source.decode("utf-8") if isinstance(source, bytes) else source
         module = symtable(text, path, "exec")
         tree = ast.parse(text)
-        statements = _module_nodes(tree)
+        statements = _binding_nodes(tree)
     except (SyntaxError, UnicodeDecodeError, RecursionError):
         return CallBindings({}, frozenset())
     bindings = _from_imports(statements)
@@ -280,7 +288,7 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
     children = _child_scopes(module)
     for scope in children:
         for row in scope.get_symbols():
-            if row.is_local() or row.is_imported() or row.is_assigned():
+            if row.is_local() or row.is_free() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
     has_class = any(scope.get_type() == "class" for scope in children)
     imports = {
@@ -298,10 +306,7 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
 def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
     """Only expand a renamed direct call with a unique, unshadowed import."""
     imports = call_bindings(pf.path, pf.source).imports
-    safe = {local for local, pair in aliases.items() if imports.get(local) == pair}
-    # Looking up one declared name supplies candidates to every alias of it.
-    blocked = {member for local, (_, member) in aliases.items() if local not in safe}
-    return {aliases[local][1] for local in safe} - blocked
+    return {pair[1] for local, pair in aliases.items() if imports.get(local) == pair}
 
 
 def _simple_type(text: str) -> str:

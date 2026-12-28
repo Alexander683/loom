@@ -155,8 +155,17 @@ def test_a_declared_name_does_not_authorize_a_shadowed_alias(shadow: str) -> Non
     pf = parse_file("app/main.py", source.encode())
     assert pf
     names = collect_call_names(pf)
-    assert {"fast", "slow"} <= names
-    assert "helper" not in names
+    assert {"fast", "slow", "helper"} <= names
+    files = {
+        "pkg/impl.py": b"def helper(): return 1\n",
+        "pkg/other.py": b"def helper(): return 2\n",
+        "app/main.py": source.encode(),
+    }
+    assert (
+        _package_calls(files)
+        == _package_calls(files, restricted=False)
+        == [(source.splitlines().index("    fast()") + 1, "pkg.impl::helper", 1.0)]
+    )
 
 
 def test_two_safe_aliases_can_share_the_declaration_name() -> None:
@@ -409,3 +418,26 @@ def test_aliases_that_do_not_undergo_name_mangling(alias: str, scope: str, expec
     assert all(
         target == "pkg.__init__::helper" and confidence == 1.0 for _, target, confidence in calls
     )
+
+
+def test_a_method_can_capture_the_implicit_class_cell_instead_of_an_import() -> None:
+    files = {
+        "pkg/__init__.py": b"def helper(): return 0\n",
+        "app/main.py": b"from pkg import helper as __class__\nclass Client:\n    def read(self): return __class__()\n",
+    }
+    assert _package_calls(files) == _package_calls(files, restricted=False) == []
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "def config(fn=lambda: (helper := 2)): return fn",
+        "temp = [helper for helper in range(2)]",
+    ],
+)
+def test_bindings_inside_a_lambda_or_comprehension_do_not_replace_the_export(later: str) -> None:
+    files = {
+        "pkg/__init__.py": b"def helper(): return 0\n" + (later + "\n").encode(),
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == [(2, "pkg.__init__::helper", 1.0)]
