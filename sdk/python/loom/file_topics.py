@@ -267,6 +267,19 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     # A complete type name can be more specific than its first word as
     # a directory. Another declaration can still own the same phrase.
     named = {m.path for m in modules if m.types.intersection(phrases)}
+    if (
+        winner
+        and not pair
+        and len(modules) > 1
+        and (not named or named == {winner.path})
+        and _competing_declaration(
+            query,
+            winner.stem,
+            winner.names,
+            (name for m in modules if m is not winner for name in m.spellings),
+        )
+    ):
+        return ()
     if named:
         alternatives = {m.path for m in modules if _declared(m, terms, phrases, competing)}
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
@@ -280,13 +293,6 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
                 m is not winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
-        elif len(modules) > 1 and _competing_declaration(
-            query,
-            winner.stem,
-            winner.names,
-            (name for m in modules if m is not winner for name in m.spellings),
-        ):
-            return ()
         return (winner.path,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a

@@ -369,7 +369,12 @@ def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]
         )
     ):
         return ""
-    verb = _root(match[1])
+    verb = match[1].lower()
+    if len(verb) > 4 and verb.endswith("ies"):
+        verb = verb[:-3] + "y"
+    elif verb.endswith(("xes", "ches", "shes", "zzes")):
+        verb = verb[:-2]
+    verb = _root(verb)
     objects = {
         _root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _COMMON_WORDS
     }
@@ -727,7 +732,9 @@ def _preview_conflict(
     rivals = (
         _spelling(pair[1], all_words=True)
         for row in rows
-        if row["path"] in files and row["path"] != path and (pair := _function_names(row))
+        if row["path"] in files
+        and row["path"] != path
+        and (pair := _function_names(row, competing=True))
     )
     return _competing_declaration(query, stem, names, rivals)
 
@@ -863,7 +870,7 @@ _TS_FUNCTION = re.compile(
 )
 
 
-def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+def _function_names(row: Mapping[str, Any], *, competing: bool = False) -> tuple[str, str] | None:
     """Match the owner and function against the source opening."""
     if row.get("kind") not in ("function", "method"):
         return None
@@ -887,7 +894,9 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
                 lines.pop(0).lstrip(),
             ):
                 return None
-        if not lines or not lines[0].rstrip().endswith(":"):
+        # A visible function name can challenge a filename even when
+        # the preview cuts off the parameters or the body is inline.
+        if not lines or (not competing and not lines[0].rstrip().endswith(":")):
             return None
         body = _python_body(lines)
         if body is not None and _python_stub(body, complete=complete):
@@ -1219,7 +1228,7 @@ def _suggest(
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
     if len(proposed) == 1 and (
         not _supports_question(query, rows, proposed[0])
-        or (not _anchors(query) and _preview_conflict(query, rows, files, proposed[0], prose=True))
+        or _preview_conflict(query, rows, files, proposed[0], prose=True)
     ):
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):

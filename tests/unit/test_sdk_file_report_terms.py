@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, Mock
+
 import pytest
+from loom.code import CodeClient
 from loom.file_selection import shortlist, tool_files
 
-from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _select
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _preview, _row, _select
 
 _REPORT = "The nightly invoice reconciliation fails. "
 _ASK = "Where does the service reject duplicate orders?"
@@ -35,6 +38,8 @@ def _files(language: str) -> dict[str, str]:
         ("Could you show me  the function that rejects duplicate orders?", "reject"),
         (_ASK, "_reject"),
         ("Which function logs duplicate orders?", "log"),
+        ("Which function retries failed orders?", "retry"),
+        ("Which function fixes invalid orders?", "fix"),
         ("Where does the service log duplicate orders?", "log"),
         ("Is there a function that rejects duplicate orders?", "reject"),
         ("Where is there a check to reject duplicate orders?", "reject"),
@@ -137,3 +142,73 @@ async def test_a_shared_actor_cannot_supply_the_missing_action(language: str) ->
     assert not _catalog(files).shortlist(query, expected_commit=_COMMIT)
     assert not shortlist(query, "code-a", page)
     assert not await _select(page, query, files)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def reject(orders): return remove_duplicates(orders)\n",
+        "def reject(\n    orders,\n):\n    return remove_duplicates(orders)\n",
+        "async def reject(\n    orders,\n):\n    return await remove_duplicates(orders)\n",
+    ],
+)
+async def test_a_different_signature_layout_still_competes(source: str) -> None:
+    files = _files("py")
+    path = "src/guards.py"
+    files[path] = source
+    query = _REPORT + _ASK
+    declarations = _row(path, source.removeprefix("async "))["declarations"]
+    catalog = _catalog({path: source, **files}, declarations=declarations)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    local = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert local
+    for paths in tuple(files), tuple(reversed(files)):
+        page = _preview(paths, sources=files)
+        row = next(r for r in page["results"] if r["path"] == path)
+        row["symbol"] = declarations[0]["qualified_name"]
+        lines = source.splitlines()
+        row["end_line"] = len(lines)
+        row["body"] = "".join(f"{n}\t{line}\n" for n, line in enumerate(lines[:3], 1))
+        assert not shortlist(query, "code-a", page)
+        assert tool_files(query, "code-a", page) == (None, ())
+        agent = Mock(org="org")
+        agent.transport.post = AsyncMock(return_value=page)
+        decision = await CodeClient(agent).file_selection(query, namespace="code-a", sources=local)
+        assert not decision.shortlist
+        agent.transport.post.assert_awaited_once()
+
+
+def test_a_matching_action_on_the_winner_can_keep_the_filename() -> None:
+    files = _files("py")
+    invoice = "src/invoice.py"
+    files[invoice] = "def retry_invoice(batch):\n    return resubmit(batch)\n"
+    files["src/guards.py"] = "def retry(queue):\n    return queue.reset()\n"
+    query = _REPORT + "Which function retries failed orders?"
+    assert _catalog(files).shortlist(query, expected_commit=_COMMIT) == (invoice,)
+    assert shortlist(query, "code-a", _preview(tuple(files), sources=files)) == (invoice,)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_the_report_can_name_both_the_module_and_a_class(language: str) -> None:
+    files = _files(language)
+    name = "src/invoice." + language
+    files[name] = (
+        "class InvoiceReconciliation:\n    pass\n"
+        if language == "py"
+        else "class InvoiceReconciliation {}\n"
+    )
+    declaration = {
+        "name": "InvoiceReconciliation",
+        "qualified_name": "src.invoice::InvoiceReconciliation",
+        "kind": "class",
+        "start_line": 1,
+        "end_line": len(files[name].splitlines()),
+        "tier": "treesitter",
+    }
+    catalog = _catalog(files, declarations=[declaration])
+    query = _REPORT + _ASK
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
+    assert eager and deferred
+    for local in catalog, eager, deferred:
+        assert not local.shortlist(query, expected_commit=_COMMIT)
