@@ -796,7 +796,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         )
         or (
             all(p.endswith(".py") for p in paths)
-            and file_subjects.subjects(catalog, query, _terms) is not None
+            and file_subjects.can_locate(catalog, query, _terms)
         )
         or can_pair_operations(catalog, query)
         or can_follow(catalog, query)
@@ -1754,9 +1754,8 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
-        if self._subjects and (actions := file_subjects.subjects(self.catalog, query, _terms)):
-            if pair := file_subjects.paths(actions, self._subjects):
-                return pair
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _terms)):
+            return pair
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):

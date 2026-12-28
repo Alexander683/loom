@@ -135,6 +135,15 @@ def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
         _REQUEST.replace("stores", "doesn’t store"),
         _REQUEST.replace("stores", "never stores"),
         _REQUEST.replace("stores", "stores or drops"),
+        _REQUEST.replace("stores", "stores and deletes"),
+        _REQUEST.replace("dispatches", "dispatches and cancels"),
+        _REQUEST.replace("stores", "stores while deleting"),
+        _REQUEST.replace("stores", "stores before deleting"),
+        _REQUEST.replace("stores", "stores after erasing"),
+        _REQUEST.replace("stores", "stores to delete"),
+        _REQUEST.replace("stores", "stores and deletes invoices and"),
+        _REQUEST.replace("balance", "balance and"),
+        _REQUEST.replace("balance", "balance after deleting records"),
         _REQUEST.replace("the invoice", "tests for the invoice"),
         _REQUEST.replace("Courier dispatches", "a handler uses Courier to dispatch"),
         _REQUEST.replace("Courier dispatches", "Courier is stored with"),
@@ -379,17 +388,28 @@ def test_a_type_guard_or_constant_cannot_supply_a_constructor(branch: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("module", "rival"),
+    ("module", "target", "rival"),
     [
-        (".accounts", "src/accounts/__init__.py"),
-        ("accounts", "accounts.py"),
-        ("accounts", "accounts/__init__.py"),
+        (".accounts", "src/accounts.py", "src/accounts/__init__.py"),
+        ("accounts", "src/accounts.py", "accounts.py"),
+        ("accounts", "src/accounts.py", "accounts/__init__.py"),
+        ("accounts", "accounts.py", "src/accounts.py"),
+        ("accounts", "accounts.py", "src/accounts/__init__.py"),
     ],
 )
-def test_an_import_with_a_competing_module_cannot_support_the_call(module: str, rival: str) -> None:
+def test_an_import_with_a_competing_module_cannot_support_the_call(
+    module: str, target: str, rival: str
+) -> None:
     first = _FIRST.replace(".accounts", module)
     files = _listing(first)
     sources = _files(first, _SECOND)
+    if target != files[1]["path"]:
+        sources[target] = sources.pop(files[1]["path"])
+        files[1]["path"] = target
+        for row in files[1]["declarations"]:
+            row["qualified_name"] = row["qualified_name"].removeprefix("src.")
+        sole = _catalog(files).with_sources(sources, expected_commit=_COMMIT)
+        assert sole and sole.shortlist(_REQUEST, expected_commit=_COMMIT) == ("src/jobs.py", target)
     sources[rival] = "Ledger = dict\n"
     files.append(
         {
@@ -409,6 +429,9 @@ def test_an_import_with_a_competing_module_cannot_support_the_call(module: str, 
 @pytest.mark.parametrize(
     "statement",
     [
+        "def factory(arg: (Ledger := dict)):\n    pass",
+        "def factory() -> (Ledger := dict):\n    pass",
+        "def factory(*, name: (Ledger := dict)):\n    pass",
         "def factory(cls=(Ledger := dict)):\n    return cls",
         "@decorate(Ledger := object)\ndef factory():\n    pass",
         "class Other((Ledger := dict)):\n    pass",
@@ -453,3 +476,64 @@ def test_constructor_checks_count_each_class_once_per_checkout(
             sum(isinstance(node, ast.ClassDef) and node.name == "Ledger" for node in inspected)
             == round_number
         )
+
+
+@pytest.mark.parametrize("caller", [True, False])
+@pytest.mark.parametrize("local_import", [True, False])
+def test_aliased_type_guards_are_not_runtime_evidence(caller: bool, local_import: bool) -> None:
+    def guarded(text: str) -> str:
+        statement = "from typing import TYPE_CHECKING as TC\n"
+        if local_import:
+            start = "        " + statement
+        else:
+            text = statement + text
+            start = ""
+        return text.replace("        return ", start + "        if TC:\n            return ")
+
+    first = guarded(_FIRST) if caller else _FIRST
+    second = _SECOND if caller else guarded(_SECOND)
+    ast.parse(first)
+    ast.parse(second)
+    local = _catalog(_listing(first, second)).with_sources(
+        _files(first, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_filter_operands_must_occur_in_conditions() -> None:
+    second = _SECOND.replace(
+        "return self.write",
+        "if invoice.region == self.region and invoice.month == self.month:\n            return self.write",
+    )
+    local = _catalog(_listing(_FIRST, second)).with_sources(
+        _files(_FIRST, second), expected_commit=_COMMIT
+    )
+    assert local is not None
+    question = _REQUEST.replace("balance.", "balance after filtering by region and month.")
+    assert local.shortlist(question, expected_commit=_COMMIT) == tuple(_files(_FIRST, second))
+    assert not local.shortlist(question.replace("month", "balance"), expected_commit=_COMMIT)
+    assert not local.shortlist(
+        question.replace("invoice balance", "shipping label"), expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_warm_questions_use_verified_sites_without_rebuilding_candidates(
+    monkeypatch: pytest.MonkeyPatch, deferred: bool
+) -> None:
+    from loom import file_subjects
+
+    catalog = _catalog(_listing())
+    files = _files(_FIRST, _SECOND)
+    local = (
+        catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(files, expected_commit=_COMMIT)
+    )
+    assert local and local.shortlist(_REQUEST, expected_commit=_COMMIT) == tuple(files)
+    check = Mock(wraps=file_subjects._candidates)
+    monkeypatch.setattr(file_subjects, "_candidates", check)
+    assert local.shortlist(_REQUEST, expected_commit=_COMMIT) == tuple(files)
+    assert not local.shortlist(_REQUEST.replace("stores", "deletes"), expected_commit=_COMMIT)
+    check.assert_not_called()

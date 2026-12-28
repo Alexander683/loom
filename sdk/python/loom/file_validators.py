@@ -371,12 +371,19 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
         n = pending.pop()
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names[n.name] += 1
-            # Defaults, decorators and bases execute in the containing scope.
+            # Annotations can also execute in the containing scope.
             pending.extend(n.decorator_list)
             if isinstance(n, ast.ClassDef):
                 pending.extend(n.bases)
                 pending.extend(n.keywords)
             else:
+                pending.extend(
+                    a.annotation
+                    for a in ast.iter_child_nodes(n.args)
+                    if isinstance(a, ast.arg) and a.annotation is not None
+                )
+                if n.returns is not None:
+                    pending.append(n.returns)
                 pending.extend(n.args.defaults)
                 pending.extend(d for d in n.args.kw_defaults if d is not None)
             continue

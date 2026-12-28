@@ -32,6 +32,7 @@ class _Action(NamedTuple):
     verb: bytes
     words: _Words
     required: _Words
+    filters: _Words
 
 
 def _action(step: str, terms: _Terms) -> _Action | None:
@@ -42,14 +43,29 @@ def _action(step: str, terms: _Terms) -> _Action | None:
     first, _, rest = operation.partition(" ")
     if not rest or first in ("is", "was", "gets", "has") or not (auxiliary or first.endswith("s")):
         return None
+    # An extra action needs a separate search. A filter can be checked
+    # locally when the method compares every named operand.
+    filters: _Words = frozenset()
+    qualifier = re.search(
+        r" (?:when|while|after|before) filtering by ([a-z]+(?: and [a-z]+)?)$", rest
+    )
+    if qualifier:
+        filters = frozenset(terms(qualifier[1]))
+        if len(filters) != len(qualifier[1].split(" and ")):
+            return None
+        rest = rest[: qualifier.start()]
+    if re.search(
+        r"\b(?:before|after|when|while|then|until|if|to|except|excluding|else|followed|by)\b", rest
+    ):
+        return None
     # Spell out Python's short type names only once per concept.
     types = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
     rest = " ".join(types.get(word, word) for word in rest.split())
     required: _Words = frozenset()
-    if " and " in rest:
+    if re.search(r"\band\b", rest):
         # Two final objects can share the operation. Both need evidence.
         pair = re.search(r"\b([a-z]+) and ([a-z]+)$", rest)
-        if not pair or rest.count(" and ") != 1:
+        if not pair or len(re.findall(r"\band\b", rest)) != 1:
             return None
         required = frozenset(terms(pair[1] + " " + pair[2]))
         if len(required) != 2:
@@ -58,9 +74,9 @@ def _action(step: str, terms: _Terms) -> _Action | None:
     # Only the subject of this action must be discounted.
     words = frozenset(terms(rest)).difference(terms(name))
     verb = next(terms(first), b"")
-    if len(words) < 2 or not verb:
+    if len(words | filters) < 2 or not words - filters or not verb:
         return None
-    return _Action(name, verb, words, required)
+    return _Action(name, verb, words, required, filters)
 
 
 class _Construction(NamedTuple):
@@ -124,25 +140,31 @@ def _candidates(catalog: FileCatalog) -> list[tuple[_Construction, list[_Declara
     ]
 
 
-def subjects(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Action, _Action] | None:
-    if not catalog._links or not (pair := paired_locations(query)) or pair.report:
+def _actions(query: str, terms: _Terms) -> tuple[_Action, _Action] | None:
+    if not (pair := paired_locations(query)) or pair.report:
         return None
     left, right = _action(pair.first, terms), _action(pair.second, terms)
     if not left or not right or not (left.words - right.words and right.words - left.words):
         return None
-    if any(
+    return left, right
+
+
+def can_locate(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
+    if not catalog._links or not (actions := _actions(query, terms)):
+        return False
+    left, right = actions
+    return any(
         owner.name == left.name
         and link.target.name == right.name
         and _locations(query, (owner.path, link.target.path))
         for (owner, link), _ in _candidates(catalog)
-    ):
-        return left, right
-    return None
+    )
 
 
 class _Method(NamedTuple):
     operations: _Words
     identifiers: _Words
+    compared: _Words
 
 
 class Site(NamedTuple):
@@ -151,11 +173,25 @@ class Site(NamedTuple):
     methods: tuple[_Method, ...]
 
 
-def _method(fn: ast.FunctionDef, terms: _Terms, target: str = "") -> _Method | None:
+def _type_guards(tree: ast.Module) -> frozenset[str]:
+    return frozenset(
+        {"TYPE_CHECKING"}
+        | {
+            node.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.alias) and node.name == "TYPE_CHECKING" and node.asname
+        }
+    )
+
+
+def _method(
+    fn: ast.FunctionDef, terms: _Terms, guards: frozenset[str], target: str = ""
+) -> _Method | None:
     """Match the verb separately so opposite operations on the same objects cannot agree."""
     pending: list[ast.AST] = list(fn.body)
     identifiers: set[str] = set()
     operations: set[str] = {fn.name}
+    compared: set[str] = set()
     called = False
     while pending:
         node = pending.pop()
@@ -184,18 +220,27 @@ def _method(fn: ast.FunctionDef, terms: _Terms, target: str = "") -> _Method | N
                 operations.add(node.func.attr)
         if isinstance(node, ast.If):
             operations.update(("check", "decide"))
+            for test in ast.walk(node.test):
+                if isinstance(test, ast.Compare):
+                    for operand in (test.left, *test.comparators):
+                        if isinstance(operand, ast.Attribute):
+                            compared.add(operand.attr)
+                        elif isinstance(operand, ast.Name):
+                            compared.add(operand.id)
         if isinstance(node, ast.Name) and node.id != target and isinstance(node.ctx, ast.Load):
             identifiers.add(node.id)
         if isinstance(node, ast.Attribute):
             identifiers.add(node.attr)
         pending.extend(ast.iter_child_nodes(node))
-    if (target and not called) or "TYPE_CHECKING" in identifiers:
+    if (target and not called) or not guards.isdisjoint(identifiers):
         return None
     verbs = {word for name in operations if (word := next(terms(name), b""))}
     if any(name.lstrip("_").partition("_")[0] == "merge" for name in operations):
         verbs.update(terms("combine"))
     return _Method(
-        frozenset(verbs), frozenset(term for word in identifiers for term in terms(word))
+        frozenset(verbs),
+        frozenset(term for word in identifiers for term in terms(word)),
+        frozenset(term for word in compared for term in terms(word)),
     )
 
 
@@ -210,15 +255,15 @@ def _direct_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> 
             continue
         if node.level:
             return node.level == 1 and module == package + "." + node.module
+        # Either the repository or its source directory can be the import root.
+        root = node.module.partition(".")[0]
         if module == node.module:
-            return True
-        # A source root can hide another import of the same spelling.
-        path = node.module.replace(".", "/")
-        return (
-            module == "src." + node.module
-            and path + ".py" not in sources
-            and path + "/__init__.py" not in sources
-        )
+            other = "src/" + root
+        elif module == "src." + node.module:
+            other = root
+        else:
+            return False
+        return other + ".py" not in sources and not any(p.startswith(other + "/") for p in sources)
     return False
 
 
@@ -238,6 +283,7 @@ def sites(
     # Methods on one class share a namespace. Discard all syntax and
     # binding counts when this checkout has been indexed.
     bindings = cache(_bindings)
+    guards = cache(_type_guards)
     found = []
     methods: dict[_Declaration, tuple[_Method, ...]] = {}
     for site, rows in candidates:
@@ -263,7 +309,7 @@ def sites(
             continue
         if bindings(fn)[target.name]:
             continue
-        caller = _method(fn, terms, target.name)
+        caller = _method(fn, terms, guards(tree), target.name)
         if not caller:
             continue
         if target not in methods:
@@ -271,21 +317,24 @@ def sites(
                 method
                 for row in rows
                 if (body := _member(trees[target.path], target, row, bindings=bindings))
-                and (method := _method(body[1], terms))
+                and (method := _method(body[1], terms, guards(trees[target.path])))
             )
         found.append(Site(site, caller, methods[target]))
     return tuple(found)
 
 
-def paths(actions: tuple[_Action, _Action], evidence: tuple[Site, ...]) -> tuple[str, ...]:
+def paths(query: str, evidence: tuple[Site, ...], terms: _Terms) -> tuple[str, ...]:
+    if not (actions := _actions(query, terms)):
+        return ()
     left, right = actions
 
     def supports(action: _Action, other: _Action, code: _Method) -> bool:
         hits = action.words & code.identifiers
         return (
             action.verb in code.operations
-            and len(hits) >= 2
-            and bool(hits - other.words)
+            and len(hits | action.filters) >= 2
+            and bool(hits - other.words - other.filters - action.filters)
+            and action.filters <= code.compared
             and action.required <= hits
         )
 
@@ -297,5 +346,5 @@ def paths(actions: tuple[_Action, _Action], evidence: tuple[Site, ...]) -> tuple
             and supports(left, right, site.caller)
             and any(supports(right, left, code) for code in site.methods)
         ):
-            return owner.path, link.target.path
+            return _locations(query, (owner.path, link.target.path))
     return ()
