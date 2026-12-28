@@ -120,18 +120,21 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
-def string_request(catalog: FileCatalog, query: str) -> str | None:
+def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> str | None:
     """A filename alone cannot establish sorting or a split between two fields."""
     if len(query) > 256:
         return None
     prose = query.lower()
     # A different follow-up cannot resolve a report by filename alone.
     order = re.search(
-        rf"\b(?:{_FORMATTER}|where does str\(\)) [^?.;!]*?\b(?:orders?|sorts?)\b",
+        rf"\b(?:{_FORMATTER}|where does str\(\)) (?:that )?"
+        rf"(?:(?:{_DECIDE}|reverses?|changes?) (?:the |their |its )?)?(?:orders?|sorts?)\b",
         prose,
     ) or ("str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)))
     split = "archive" in prose and (
-        _DESCRIBED.match(prose)
+        # An archive description alone can rule out a filename guess.
+        # Named declarations still need a request to split the name.
+        (not named and _DESCRIBED.match(prose))
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
             and ("boundary between" in prose or "separat" in prose)
