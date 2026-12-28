@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { cleanup, fireEvent, render, screen, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -175,6 +175,8 @@ describe("Health's decision mining spend section", () => {
     render(<Health />);
     const toggle = screen.getByRole("button", { name: "Decision mining spend" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // useAbortableEffect schedules the initial read in a microtask.
+    await act(async () => {});
     expect(listCostRollup).not.toHaveBeenCalled();
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
