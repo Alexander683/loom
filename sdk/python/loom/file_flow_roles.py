@@ -17,6 +17,11 @@ if TYPE_CHECKING:
     from loom.file_links import Link
 
 _QUOTES = re.compile(r"[Ww]here are (?:the )?(?:surrounding )?quotes (?:removed|stripped)")
+_QUOTED_VALUE = re.compile(
+    r"^(?:[Aa]n?|[Tt]he|[Oo]ur|[Mm]y) [A-Za-z]+(?: [a-z]+)? "
+    r"(?:contains?|includes?|sets?|holds?|carries|sends?|provides?|uses?|has|supplies|receives?) "
+    r"(?:a |the )?quoted ([a-z]+)\b"
+)
 _FORWARD = re.compile(
     r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
     r"(?:that|this|the) (?:value|result) (?:as an argument )?to (?:the )?([a-z]+)"
@@ -95,7 +100,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
         media = _MEDIA.search(report)
         if media:
             report = report[: media.start()] + "format" + report[media.end() :]
-        quoted = re.search(r"\bquoted ([a-z]+)\b", report)
+        quoted = _QUOTED_VALUE.match(report)
         # An input header can qualify the value. Do not drop a location
         # such as "in legacy" along with a report about the data.
         if (
@@ -456,13 +461,23 @@ class Frame(NamedTuple):
     calls: dict[tuple[str, str], ast.Call | None]
     forwarded: dict[ast.Call, tuple[str, str, str, str]]
     parameters: frozenset[str]
+    attribute_writes: dict[str, int]
 
 
 def frame(fn: ast.FunctionDef) -> Frame | None:
     """Index direct calls and the receiver of a forwarded value once per caller."""
     calls: dict[tuple[str, str], ast.Call | None] = {}
     parameters = frozenset(a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs))
+    attribute_writes: dict[str, int] = {}
     for node in ast.walk(fn):
+        if (
+            isinstance(node, ast.Attribute)
+            and not isinstance(node.ctx, ast.Load)
+            and node.attr in parameters
+        ):
+            # The binding index counts attributes too. Assigning self.x
+            # leaves the local parameter x unchanged.
+            attribute_writes[node.attr] = attribute_writes.get(node.attr, 0) + 1
         if isinstance(
             node,
             (
@@ -494,14 +509,16 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
                         forwarded[kw.value] = (receiver, kw.arg, missing, lookup)
-    return Frame(calls, forwarded, parameters)
+    return Frame(calls, forwarded, parameters, attribute_writes)
 
 
 def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: str) -> bool:
     """Follow an unchanged argument or a guarded encoding of an earlier lookup."""
     match expr:
         case ast.Name(name):
-            return name in caller.parameters and bindings.get(name) == 1
+            return name in caller.parameters and bindings.get(
+                name
+            ) == 1 + caller.attribute_writes.get(name, 0)
         case ast.IfExp(
             ast.Name(checked),
             ast.Call(ast.Attribute(ast.Name(value), "encode"), _, []),

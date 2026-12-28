@@ -289,7 +289,16 @@ def test_an_empty_registry_or_replaced_collector_cannot_prove_callback_use(
 
 @pytest.mark.parametrize(
     "predicate",
-    ["doesn't contain", "doesn’t contain", "cannot contain", "does not contain", "is missing"],
+    [
+        "doesn't contain",
+        "doesn’t contain",
+        "cannot contain",
+        "does not contain",
+        "is missing",
+        "excludes",
+        "rejects",
+        "drops",
+    ],
 )
 def test_a_negative_observation_does_not_supply_the_value(predicate: str) -> None:
     _check(_TEXT, _QUOTES.replace("contains", predicate), (), links=_LINK)
@@ -605,3 +614,10 @@ def test_the_object_being_constructed_is_not_a_supplied_input() -> None:
 def test_an_alias_can_replace_the_constructor() -> None:
     dest = _TEXT[_DEST] + "Alias = Parcel\nAlias.__init__ = object.__init__\n"
     _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)
+
+
+@pytest.mark.parametrize("rebound", [False, True])
+def test_assigning_a_field_does_not_rebind_the_same_named_input(rebound: bool) -> None:
+    target = "header = 'other'\n        self.header =" if rebound else "self.header ="
+    dest = _TEXT[_DEST].replace("self.content =", target)
+    _check({**_TEXT, _DEST: dest}, _QUOTES, () if rebound else _ORDER, links=_LINK)
