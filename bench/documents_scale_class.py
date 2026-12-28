@@ -129,9 +129,11 @@ Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
 - `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
   the class's size. It erases the largest collection, so it runs last.
 
-A run without them admits no class. The failover leg proves the memory authority of the
-deployment it runs against, so a class is admitted by two runs, one against a deployment
-of each authority.
+`--leg all` runs every leg, these included; a run without them admits no class. The
+failover leg proves the memory authority of the deployment it runs against, so a class
+is admitted by two runs, one against a deployment of each authority: the second names
+the first's report with `--other-authority-report`, and its admission needs a passing
+failover row of each authority (`proved_authorities`).
 
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
@@ -168,9 +170,11 @@ The legs read `system.query_log` and `system.part_log` over every replica of the
 server's cluster (`ch_cluster`), since a statement or a merge is logged on the replica
 that ran it; with no cluster the bench's ClickHouse knows, the connected server's alone.
 
-After the legs, the report's `admission` lists every row's verdict and the settings a
-sweep left moved; `admits_class` is true only when every leg, the extra ones included,
-ran on an admitting corpus, every row that counts passed and no setting was left moved.
+After the legs, the report's `admission` lists every row's verdict, the settings a
+sweep left moved and the memory authorities a passing failover row proved;
+`admits_class` is true only when every leg, the extra ones included, ran on an admitting
+corpus, every row that counts passed, a failover row passed on each memory authority and
+no setting was left moved.
 A row that does not count says `applies: false`: it runs at another class, has nothing
 to measure in this build, or compares with no bar.
 
@@ -180,11 +184,12 @@ admission, a withheld run or a run in which no row counts. A row that does not c
 leaves the exit status alone.
 `--dry-run` sends no request: it prints the legs in order, the corpus admission and each
 precondition it can read offline (the tokens file, the server URL, the shape file, the
-earlier report, the ops the extra legs need), and exits 0 when each holds, else 3.
+earlier reports, the ops the extra legs need), and exits 0 when each holds, else 3.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
-        --tokens tokens.json --admission
+        --tokens tokens.json --admission --leg all --shape-file shape.json \\
+        --plan-rates earlier.json --other-authority-report other-authority.json
 """
 
 from __future__ import annotations
@@ -4995,10 +5000,16 @@ EXTRA_LEGS: Final = ("failover", "labelled", "governance")
 ALL_LEGS: Final = (*LEGS, *EXTRA_LEGS)
 
 
+# The `--leg` value that names every leg, `EXTRA_LEGS` included: what a run that admits
+# its class runs.
+EVERY_LEG: Final = "all"
+
+
 def ordered_legs(asked: Sequence[str] | None) -> list[str]:
-    """The legs to run: those asked (every leg but `EXTRA_LEGS` when none is), in the
-    order of `ALL_LEGS`, so the governance leg runs last."""
-    wanted = set(asked or LEGS)
+    """The legs to run: those asked (every leg but `EXTRA_LEGS` when none is, every one
+    of `ALL_LEGS` for `EVERY_LEG`), in the order of `ALL_LEGS`, so the governance leg
+    runs last."""
+    wanted = set(ALL_LEGS if EVERY_LEG in (asked or ()) else asked or LEGS)
     return [leg for leg in ALL_LEGS if leg in wanted]
 
 
@@ -5078,13 +5089,46 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
     return worst(verdicts) if verdicts else "withheld"
 
 
+# The memory authorities a class is admitted on: the failover leg proves the one its
+# deployment runs, so a class needs a passing failover row of each.
+AUTHORITIES: Final = ("clickhouse", "postgres")
+
+
+def failover_authority(legs: Mapping[str, Mapping[str, Any]]) -> str:
+    """The memory authority a report's passing failover row proved (the one its shape
+    file names); '' when the row is missing or did not pass."""
+    row = (legs.get("failover") or {}).get("leg") or {}
+    shape = (row.get("measured") or {}).get("shape") or {}
+    return str(shape.get("authority") or "") if row.get("verdict") == "pass" else ""
+
+
+def proved_authorities(
+    legs: Mapping[str, Mapping[str, Any]], cls: str, other: Mapping[str, Any], source: str
+) -> dict[str, str]:
+    """Each memory authority a passing failover row proved for class `cls`, and where:
+    this run's row, and the row of `other`, the report of a run of the same class against
+    a deployment of the other authority (`--other-authority-report`, read from
+    `source`)."""
+    proved: dict[str, str] = {}
+    if other.get("class") == cls and (theirs := failover_authority(other.get("legs") or {})):
+        proved[theirs] = source
+    if ours := failover_authority(legs):
+        proved[ours] = "this run"
+    return proved
+
+
 def roll_up(
-    legs: Mapping[str, Mapping[str, Row]], admitted: bool, unrestored: Iterable[str] = ()
+    legs: Mapping[str, Mapping[str, Row]],
+    admitted: bool,
+    unrestored: Iterable[str] = (),
+    proved: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The admission summary: every row's verdict by `leg.row`, the rows that do not count
     (`applies: false`), the legs that did not run, the settings a sweep left moved
-    (`unrestored`), and whether the run admits its class: every leg ran on an admitting
-    corpus, the extra legs (`EXTRA_LEGS`) included, every row that counts passed, and no
+    (`unrestored`), the memory authorities a passing failover row proved and where
+    (`proved`, `proved_authorities`), those still needed, and whether the run admits its
+    class: every leg ran on an admitting corpus, the extra legs (`EXTRA_LEGS`) included,
+    every row that counts passed, a failover row passed on each of `AUTHORITIES`, and no
     setting was left moved, which fails the run whatever its rows say (`run_verdict`). A
     row withheld for any other reason, a build that lacks what it measures among them,
     counts: the class is not admitted on a measurement not made."""
@@ -5092,17 +5136,36 @@ def roll_up(
     counted = [r["verdict"] for r in rows.values() if r.get("applies", True)]
     not_run = [leg for leg in ALL_LEGS if leg not in legs]
     moved = sorted(unrestored)
+    proved = dict(proved or {})
+    needs = [a for a in AUTHORITIES if a not in proved]
     return {
         "rows": {name: r["verdict"] for name, r in rows.items()},
         "not_counted": sorted(name for name, r in rows.items() if not r.get("applies", True)),
         "not_run": not_run,
         "unrestored": moved,
+        "authorities": proved,
+        "needs": needs,
         "admits_class": admitted
         and not not_run
         and not moved
+        and not needs
         and bool(counted)
         and all(v == "pass" for v in counted),
     }
+
+
+def read_report(path: Path | None) -> dict[str, Any]:
+    """An earlier class report: {} for none; a file that does not read as a JSON object
+    refuses the setup."""
+    if path is None:
+        return {}
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SetupRefused(f"{path}: {e}") from e
+    if not isinstance(report, dict):
+        raise SetupRefused(f"{path}: not a JSON object")
+    return report
 
 
 # --- setup --------------------------------------------------------------------------------
@@ -5232,6 +5295,19 @@ def dry_run(args: argparse.Namespace) -> int:
         dsl.read_tokens(args.tokens)
     except dsl.SetupRefused as e:
         refusals.append(str(e))
+    try:
+        other = read_report(args.other_authority_report)
+    except SetupRefused as e:
+        refusals.append(str(e))
+    else:
+        if args.other_authority_report:
+            theirs = proved_authorities({}, args.capacity_class, other, "")
+            found = (
+                f"a passing {', '.join(theirs)} failover row"
+                if theirs
+                else "no passing failover row"
+            )
+            print(f"other authority report: {found} of class {args.capacity_class}")
     extra = [leg for leg in legs if leg in EXTRA_LEGS]
     for check in offline_checks(extra, args.shape_file, args.plan_rates, args.capacity_class):
         print(f"{check.leg}: {check.what}" + (f": {check.refusal}" if check.refusal else ""))
@@ -5260,6 +5336,7 @@ def run_class(args: argparse.Namespace) -> int:
     if not base_url:
         raise SetupRefused("no server: pass --base-url or set LOOM_BASE_URL")
     tokens = dsl.read_tokens(args.tokens)
+    other = read_report(args.other_authority_report)
     server = ds.free_server(base_url, None if corpus.random else corpus)
     if not ds.auth_on(base_url):
         raise SetupRefused(dsl.AUTH_OFF)
@@ -5300,7 +5377,11 @@ def run_class(args: argparse.Namespace) -> int:
         attach_mix(run, tokens, run.shape)
     try:
         verdicts = [run_legs(run, legs, admitted=not refusal)]
-        run.keep("admission", roll_up(run.result.get("legs", {}), not refusal, run.unrestored))
+        legs_run = run.result.get("legs", {})
+        proved = proved_authorities(
+            legs_run, args.capacity_class, other, str(args.other_authority_report)
+        )
+        run.keep("admission", roll_up(legs_run, not refusal, run.unrestored, proved))
         planned = plan(run.measured, {n: s["value"] for n, s in run.settings.items()})
         run.keep("plan", [asdict(m) for m in planned])
         if args.apply_settings:
@@ -5365,8 +5446,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--leg",
         action="append",
-        choices=ALL_LEGS,
-        help=f"a leg to run, in the listed order; default: all but {', '.join(EXTRA_LEGS)}",
+        choices=(*ALL_LEGS, EVERY_LEG),
+        help=f"a leg to run, in the listed order, or {EVERY_LEG} for every one, as a run "
+        f"that admits its class needs; default: all but {', '.join(EXTRA_LEGS)}",
     )
     p.add_argument(
         "--shape-file",
@@ -5378,6 +5460,12 @@ def parser() -> argparse.ArgumentParser:
         "--plan-rates",
         type=Path,
         help="an earlier report whose audit and receipt rates seed the governance leg",
+    )
+    p.add_argument(
+        "--other-authority-report",
+        type=Path,
+        help="the report of a run of the same class against a deployment of the other "
+        "memory authority, whose passing failover row this run's admission needs",
     )
     p.add_argument(
         "--dry-run",

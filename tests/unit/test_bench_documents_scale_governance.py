@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import io
 import itertools
 import json
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -587,6 +589,141 @@ def test_the_journal_store_is_probed_once_through_an_empty_landing_read(
     assert gov.journal_configured(type("Run", (), {"env": {}})()) is configured  # type: ignore[arg-type]
     # No record id, no wait: the read answers at once whether a store is configured.
     assert len(calls) == 1 and calls[0][-1] == "0.0"
+
+
+class _Outbox:
+    """The governance outbox in either store: each row (record id, org, kind, change id,
+    body) answers the statement's filter, as the stores apply it."""
+
+    def __init__(self, rows: list[tuple[str, str, str, str, str]]) -> None:
+        self.rows = rows
+        self.sent: list[str] = []
+
+    def _match(self, org: str, rids: list[str], kind: str, jti: str) -> list[tuple[str, str]]:
+        return [
+            (r, c)
+            for r, o, k, c, body in self.rows
+            if (o == org and c in rids) or (o == "" and k == kind and jti in body)
+        ]
+
+    def query(self, sql: str, *, parameters: dict[str, Any], **_kw: Any) -> Any:
+        self.sent.append(sql)
+        p = parameters
+        rows = self._match(p["org"], p["rids"], p["kind"], p["jti"])
+        return type("Result", (), {"result_rows": rows})()
+
+    async def fetch(self, sql: str, *args: Any) -> list[tuple[str, str]]:
+        self.sent.append(sql)
+        _t0, org, rids, kind, jti = args
+        return self._match(org, rids, kind, jti)
+
+
+RIDS = {"legal hold": "rid-hold", "memory deletion": "rid-delete"}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+def test_the_restrictive_records_are_read_by_request_id_and_the_revocation_by_its_key(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    outbox = _Outbox(
+        [
+            ("r1", "scale-org", "legal_holds", "rid-hold", "{}"),
+            ("r2", "scale-org", "memory.delete", "rid-delete", "{}"),
+            # Filed on the deployment under no org, under a change id of its own.
+            ("r3", "", "revoked_tokens", "a1b2", '{"rows":[{"key":{"jti":"jti-1"}}]}'),
+            # Another token's revocation, and a change of the mix in the bench org.
+            ("r4", "", "revoked_tokens", "c3d4", '{"rows":[{"key":{"jti":"jti-2"}}]}'),
+            ("r5", "scale-org", "namespace_grants", "rid-mix", "{}"),
+        ]
+    )
+    monkeypatch.setattr(gov.ds, "ORG", "scale-org")
+    monkeypatch.setattr(gov, "_pg_run", lambda _env, fn: asyncio.run(fn(outbox)))
+    run = type("Run", (), {"env": {}, "ch": outbox})()
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = gov.journal_rows(run, authority, t0, RIDS, "jti-1")  # type: ignore[arg-type]
+    assert sorted(rows) == [("r1", "legal hold"), ("r2", "memory deletion"), ("r3", "revocation")]
+    assert gov.unjournalled(change for _r, change in rows) == []
+    assert "org = ''" in outbox.sent[-1] and "governance_outbox" in outbox.sent[-1]
+
+
+def test_a_restrictive_change_that_wrote_no_journal_record_misses_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert gov.unjournalled(["legal hold", "legal hold"]) == [
+        "the revocation wrote no governance journal record",
+        "the memory deletion wrote no governance journal record",
+    ]
+    landed: list[list[str]] = []
+
+    def land(_run: Any, ids: list[str], _deadline: float) -> dict[str, float | None]:
+        landed.append(ids)
+        return {i: 1_010.0 for i in ids}
+
+    monkeypatch.setattr(gov, "journal_rows", lambda *_a: [("r1", "legal hold")])
+    monkeypatch.setattr(gov, "journal_landed", land)
+    run = type("Run", (), {"result": {}, "out": ""})()
+    leg = gov.Leg("failover", run)
+    shape = gov.parse_shape(_shape("two_replica"))
+    replied = dict.fromkeys(gov.RESTRICTIVE, 1_000.0)
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    assert gov.journal_records(leg, shape, "s", t0, replied, RIDS, "jti-1") == {"r1": 10.0}
+    assert leg.misses == [
+        "s: the revocation wrote no governance journal record",
+        "s: the memory deletion wrote no governance journal record",
+    ]
+    assert landed == [["r1"]]
+
+
+class _Revoked:
+    """`loom.revoked_tokens` in Postgres, keyed by (kind, key), as `pg_revocation` stores
+    a revocation."""
+
+    def __init__(self, stored: set[tuple[str, str]]) -> None:
+        self.stored = stored
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.sent.append((sql, args))
+        return int(tuple(args) in self.stored)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_under_postgres_the_revocation_is_read_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    from server.auth import pg_revocation
+
+    pg = _Revoked({pg_revocation.split("jti-1")} if stored else set())
+    monkeypatch.setattr(gov, "_pg_run", lambda _env, fn: asyncio.run(fn(pg)))
+
+    def replica(*_a: Any, **_k: Any) -> list[list[Any]]:
+        raise AssertionError("under Postgres no replica holds the revocation")
+
+    monkeypatch.setattr(gov, "replica_query", replica)
+    shape = replace(gov.parse_shape(_shape("two_replica")), authority="postgres")
+    run = type("Run", (), {"env": {}})()
+    assert gov.revocation_held(run, shape, shape.replicas[1], "jti-1", "s") is stored
+    ((sql, args),) = pg.sent
+    assert "FROM loom.revoked_tokens WHERE kind = $1 AND key = $2" in sql
+    assert args == pg_revocation.split("jti-1")
+
+
+def test_under_clickhouse_the_revocation_is_read_on_the_returned_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[tuple[str, str, dict[str, Any]]] = []
+
+    def replica(r: Any, sql: str, params: dict[str, Any], **kw: Any) -> list[list[Any]]:
+        read.append((r.name, sql, kw["settings"]))
+        return [[1]]
+
+    monkeypatch.setattr(gov, "replica_query", replica)
+    shape = gov.parse_shape(_shape("two_replica"))
+    run = type("Run", (), {"env": {}})()
+    assert gov.revocation_held(run, shape, shape.replicas[1], "jti-1", "s") is True
+    ((name, sql, settings),) = read
+    assert name == shape.replicas[1].name and "revoked_tokens FINAL" in sql
+    assert settings["select_sequential_consistency"] == 1
 
 
 def test_the_confirm_carries_the_dry_runs_hash_as_preview_sha256() -> None:
@@ -1200,13 +1337,39 @@ def test_shadow_rows_make_the_share_of_target_and_shadow() -> None:
     assert gov.shadow_rows(9_000, 0.5) == 9_000
 
 
-def test_the_shadow_copy_changes_no_existing_row_and_cycles_the_label_sets() -> None:
-    sql = gov.shadow_copy_sql()
-    assert sql.startswith("INSERT INTO loom.chunks SELECT * REPLACE (")
-    assert "{shadow:String} AS namespace" in sql
-    assert "% length({sets:Array(UInt64)})] AS label_set_id" in sql
-    assert "{removed:Array(String)} AS reach_removed" in sql
-    assert "ALTER" not in sql and "DELETE" not in sql
+def test_the_shadow_copy_inserts_copy_rows_chunks_and_documents_and_changes_no_row() -> None:
+    statements = [*gov.SHADOW_BATCH_SQL, gov.SHADOW_DOCUMENTS_SQL]
+    assert [sql.split(" (", 1)[0].split(" SELECT", 1)[0] for sql in statements] == [
+        "INSERT INTO loom.chunk_ivf",
+        "INSERT INTO loom.chunks",
+        "INSERT INTO loom.documents",
+    ]
+    for sql in statements:
+        assert "{shadow:String}" in sql and "{removed:Array(String)}" in sql
+        assert "ALTER" not in sql and "DELETE" not in sql
+    # A target's chunk holds no vector of its own: the copied chunk and its copy row take
+    # the vector of the target's copy row, a whole one of the chunk's width.
+    for sql in gov.SHADOW_BATCH_SQL:
+        assert "FROM loom.chunk_ivf AS c INNER JOIN" in sql
+        assert "length(c.embedding) = k.embedding_dim" in sql
+    assert "c.embedding AS embedding" in gov.SHADOW_CHUNKS_SQL
+    assert "k.* REPLACE ({shadow:String} AS namespace" in gov.SHADOW_CHUNKS_SQL
+    # A copy row is in its label set, in the fresh tier, as a write stores a shadow's.
+    columns = gov.SHADOW_COPY_ROWS_SQL.split("(", 1)[1].split(")", 1)[0].split(", ")
+    picked = gov.SHADOW_COPY_ROWS_SQL.split(" SELECT ", 1)[1].split(" FROM loom.chunk_ivf")[0]
+    values = re.split(r", (?![^\[(]*[\])])", picked)
+    assert len(values) == len(columns) and "cid" not in columns and "band" not in columns
+    by = dict(zip(columns, values, strict=True))
+    assert by["set_id"] == by["label_set_id"] == gov._label_sql("k.source_uri")
+    assert by["embedding"] == "c.embedding"
+    # Every statement takes one set per target address, so a document's chunks, their
+    # copy rows and its row share it whichever batch copies them.
+    assert gov._label_sql("d.source_uri") in gov.SHADOW_DOCUMENTS_SQL
+    assert gov._label_sql("k.source_uri") + " AS label_set_id" in gov.SHADOW_CHUNKS_SQL
+    # The documents copy takes the target's live row of each copied address with none.
+    assert "FROM loom.documents FINAL" in gov.SHADOW_DOCUMENTS_SQL
+    assert "generateUUIDv4() AS doc_id" in gov.SHADOW_DOCUMENTS_SQL
+    assert "NOT IN (SELECT source_uri FROM loom.documents" in gov.SHADOW_DOCUMENTS_SQL
 
 
 def test_the_run_read_cost_misses_past_its_added_p95() -> None:
@@ -1497,20 +1660,25 @@ def test_the_sample_writes_must_leave_an_outsiders_reach_with_the_revoke() -> No
 class _CopyCh(_Ch):
     """A ClickHouse client that keeps the rows each shadow copy inserted, by shadow and
     source-uri prefix, and answers the held copy from them; other queries answer `rows`.
-    The next copy into a shadow of `skip` inserts nothing, as a build that deduplicates a
-    block it already has would."""
+    Each chunk batch is kept in `commands`, each statement in `statements`. The next copy
+    into a shadow of `skip` inserts nothing, as a build that deduplicates a block it
+    already has would."""
 
     def __init__(self, rows: list[tuple[Any, ...]] | None = None) -> None:
         super().__init__(rows)
         self.copies: dict[tuple[str, str], int] = {}
         self.commands: list[dict[str, Any]] = []
+        self.statements: list[str] = []
         self.skip: set[str] = set()
 
     def command(
         self, sql: str, *, parameters: dict[str, Any], settings: dict[str, Any], **_kw: Any
     ) -> None:
-        assert sql == gov.shadow_copy_sql()
+        assert sql in (*gov.SHADOW_BATCH_SQL, gov.SHADOW_DOCUMENTS_SQL)
         assert settings["insert_deduplicate"] == 0
+        self.statements.append(sql)
+        if sql != gov.SHADOW_CHUNKS_SQL:
+            return
         self.commands.append(parameters)
         if parameters["shadow"] in self.skip:
             self.skip.discard(parameters["shadow"])
@@ -1547,6 +1715,19 @@ def test_a_shadow_copy_is_topped_up_from_where_it_ends_and_never_past_its_target
     # Rows under another prefix are another copy.
     assert gov.seed_shadows(run, {"t1": 100}, {"t1": 3}, [7], step="s", prefix="q/") == {"t1": 3}  # type: ignore[arg-type]
     assert ch.commands[-1]["offset"] == 0
+    # Each target's copy rows go before its chunks, and its documents after its last batch.
+    batch, documents = list(gov.SHADOW_BATCH_SQL), [gov.SHADOW_DOCUMENTS_SQL]
+    assert ch.statements == (batch + documents) * 4
+
+
+def test_a_large_shadow_copy_goes_a_batch_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gov, "INSERT_BATCH", 4)
+    ch = _CopyCh()
+    held = gov.seed_shadows(type("Run", (), {"ch": ch})(), {"t1": 20}, {"t1": 10}, [7], step="s")
+    assert held == {"t1": 10}
+    assert [(c["rows"], c["offset"]) for c in ch.commands] == [(4, 0), (4, 4), (2, 8)]
+    assert ch.statements.count(gov.SHADOW_DOCUMENTS_SQL) == 1
+    assert ch.statements[-1] == gov.SHADOW_DOCUMENTS_SQL
 
 
 def test_a_shadow_holding_other_than_a_phase_copies_withholds_the_phase_naming_its_share() -> None:
@@ -1577,18 +1758,21 @@ def test_a_shadow_holding_other_than_a_phase_copies_withholds_the_phase_naming_i
 
 
 class _ClearCh(_Ch):
-    """A ClickHouse client whose shadows hold `copied` rows of the leg's copies beside the
-    server's rows in the versions `kept`, recording each statement it is sent in order."""
+    """A ClickHouse client whose shadows hold `copied` rows of the leg's copies in each
+    table it names beside the server's rows in the versions `kept`, recording each
+    statement it is sent in order."""
 
-    def __init__(self, copied: int, kept: list[int]) -> None:
+    def __init__(self, copied: dict[str, int], kept: list[int]) -> None:
         super().__init__()
         self.copied, self.kept = copied, kept
         self.sent: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     def query(self, sql: str, *, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
         self.sent.append((sql, parameters, settings))
-        rows = [(self.kept,)] if "groupUniqArray" in sql else [(self.copied,)]
-        return type("Result", (), {"result_rows": rows})()
+        if "groupUniqArray" in sql:
+            return type("Result", (), {"result_rows": [(self.kept,)]})()
+        table = sql.split("FROM loom.", 1)[1].split(" ", 1)[0]
+        return type("Result", (), {"result_rows": [(self.copied.get(table, 0),)]})()
 
     def command(self, sql: str, *, parameters: dict[str, Any], settings: dict[str, Any]) -> None:
         self.sent.append((sql, parameters, settings))
@@ -1598,16 +1782,23 @@ class _ClearCh(_Ch):
 def test_an_earlier_runs_copies_are_deleted_then_every_other_posting_of_the_shadows_at_once(
     kept: list[int],
 ) -> None:
-    ch = _ClearCh(10, kept)
+    ch = _ClearCh({"chunks": 10, "chunk_ivf": 10, "documents": 2}, kept)
     run = type("Run", (), {"ch": ch})()
     assert gov.clear_copies(run, ["t1", "t2"]) == 10  # type: ignore[arg-type]
-    (count, params, _s), rows, (read, _p, _r), postings = ch.sent
-    assert count == f"SELECT count() FROM loom.chunks WHERE {gov.COPIED_SQL}"
+    counts, deletes, (read, _p, _r), postings = ch.sent[:3], ch.sent[3:6], ch.sent[6], ch.sent[7]
+    assert [sql for sql, _p, _s in counts] == [
+        f"SELECT count() FROM loom.{t} WHERE {gov.COPIED_SQL}" for t in gov.COPY_TABLES
+    ]
+    params = counts[0][1]
     assert params["shadows"] == ["t1~derived", "t2~derived"]
     assert (params["phases"], params["revokes"]) == (gov.LAB_PREFIX, gov.LAB_REVOKE_PREFIX)
-    # The rows go first; then the versions left in the shadows, the server's own writes,
-    # are read, and one delete takes every posting of the shadows but theirs.
-    assert rows[0] == f"DELETE FROM loom.chunks WHERE {gov.COPIED_SQL}"
+    # The copies go first, the chunks before their copy rows and documents; then the
+    # versions left in the shadows, the server's own writes, are read, and one delete
+    # takes every posting of the shadows but theirs.
+    assert gov.COPY_TABLES == ("chunks", "chunk_ivf", "documents")
+    assert [sql for sql, _p, _s in deletes] == [
+        f"DELETE FROM loom.{t} WHERE {gov.COPIED_SQL}" for t in gov.COPY_TABLES
+    ]
     assert read == (
         f"SELECT groupUniqArray({VERSION_ID_SQL}) FROM loom.chunks "
         "WHERE org = {org:String} AND namespace IN {shadows:Array(String)}"
@@ -1617,7 +1808,7 @@ def test_an_earlier_runs_copies_are_deleted_then_every_other_posting_of_the_shad
     assert postings[1]["kept"] == sorted(kept)
     for sql, p, _settings in ch.sent:
         assert "{shadows:Array(String)}" in sql and p["shadows"] == params["shadows"]
-    for _sql, _p, settings in (rows, postings):
+    for _sql, _p, settings in (*deletes, postings):
         assert settings["lightweight_deletes_sync"] == 2
     # Only the leg's own copies match: the server's rows in a shadow sit under no prefix.
     assert "startsWith(source_uri, {phases:String})" in gov.COPIED_SQL
@@ -1625,9 +1816,17 @@ def test_an_earlier_runs_copies_are_deleted_then_every_other_posting_of_the_shad
 
 
 def test_no_copy_of_an_earlier_run_sends_no_delete() -> None:
-    nothing = _ClearCh(0, [])
+    nothing = _ClearCh({}, [])
     assert gov.clear_copies(type("Run", (), {"ch": nothing})(), ["t1"]) == 0  # type: ignore[arg-type]
-    assert [sql.split(" ")[0] for sql, _p, _s in nothing.sent] == ["SELECT"]
+    assert [sql.split(" ")[0] for sql, _p, _s in nothing.sent] == ["SELECT"] * 3
+
+
+def test_copy_rows_an_interrupted_copy_left_without_chunks_are_deleted_alone() -> None:
+    stray = _ClearCh({"chunk_ivf": 4}, [])
+    assert gov.clear_copies(type("Run", (), {"ch": stray})(), ["t1"]) == 0
+    assert [sql for sql, _p, _s in stray.sent[3:]] == [
+        f"DELETE FROM loom.chunk_ivf WHERE {gov.COPIED_SQL}"
+    ]
 
 
 @pytest.mark.parametrize("short", [False, True])
@@ -1871,8 +2070,20 @@ def test_an_export_returning_a_row_twice_or_short_misses(section: str) -> None:
     assert _misses({section: same}, {}) == [f"{section}: 1 rows returned twice"]
     assert _misses({section: [{"key": "a"}]}, {section: 2}) == [f"{section}: 1 rows of 2"]
     assert _misses({}, {section: 1}) == [f"{section}: 0 rows of 1"]
-    # A section's rows are kept as their keys' hashes alone.
-    assert gov.tallies({section: same})[section].seen == {hash(gov.row_key(section, same[0]))}
+
+
+def test_a_section_past_a_block_spills_its_hashes_and_counts_repeats_across_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gov, "TALLY_BLOCK", 3)
+    ids = [f"r{i}" for i in range(10)] + ["r1", "r7", "r1"]
+    tally = gov.tallies({"read_receipts": [{"receipt_id": r} for r in ids]})["read_receipts"]
+    # Only the last part block is held; the rest is in the section's file, 8 bytes a row.
+    assert tally._spill is not None and len(tally._block) == 1
+    assert tally._spill.seek(0, 2) == 12 * 8
+    assert (tally.rows, tally.twice, tally.twice) == (13, 3, 3)
+    tally.add("read_receipts", {"receipt_id": "r9"})
+    assert tally.twice == 4
 
 
 def test_the_namespace_export_file_is_read_with_its_counts(tmp_path: Path) -> None:
@@ -1929,6 +2140,37 @@ def test_the_export_file_streams_across_blocks_as_the_cli_writes_it(
     assert gov.export_misses(sections, {"read_receipts": 50, "knowledge": 30}) == [
         "read_receipts: 1 rows returned twice"
     ]
+
+
+def test_a_number_cut_at_a_block_end_is_read_whole_at_every_block_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = '{"n": 12.5, "e": -3e+10, "rows": [7, 0.25], "s": "x"}'
+    for size in range(1, len(text) + 1):
+        monkeypatch.setattr(gov, "EXPORT_BLOCK", size)
+        s = gov.JsonStream(io.StringIO(text))
+        s.take("{")
+        got: dict[str, Any] = {}
+        while s.peek() != "}":
+            name = s.value()
+            s.take(":")
+            if s.peek() == "[":
+                s.take("[")
+                got[name] = []
+                while s.peek() != "]":
+                    got[name].append(s.value())
+                    if s.peek() == ",":
+                        s.take(",")
+                s.take("]")
+            else:
+                got[name] = s.value()
+            if s.peek() == ",":
+                s.take(",")
+        assert got == {"n": 12.5, "e": -3e10, "rows": [7, 0.25], "s": "x"}, size
+    # A value followed by anything but a delimiter is refused, not taken short.
+    monkeypatch.setattr(gov, "EXPORT_BLOCK", 3)
+    with pytest.raises(ValueError, match="follows a value"):
+        gov.JsonStream(io.StringIO("12x")).value()
 
 
 def _preview(searched: list[str], unchecked: list[str] | None = None, **extra: Any) -> dict:
@@ -2090,6 +2332,64 @@ def test_a_removed_message_held_by_a_retained_revision_reads_erased() -> None:
     assert not gov.holds_run(said, "i will send the revised figures, with cy0 attached")
 
 
+class _Stored:
+    """The document rows and chunks of the removed messages' threads, every version, by
+    table; `heads` the addresses whose head no longer holds the canary."""
+
+    def __init__(self, rows: dict[str, list[tuple[str, str]]], heads: set[str]) -> None:
+        self.rows, self.heads = rows, heads
+        self.sent: list[str] = []
+
+    def query(self, sql: str, *, parameters: dict[str, Any], **_kw: Any) -> Any:
+        self.sent.append(sql)
+        if "FINAL" in sql:
+            rows: list[tuple[Any, ...]] = [(u,) for u in sorted(self.heads)]
+        else:
+            table = sql.split("FROM loom.", 1)[1].split(" ", 1)[0]
+            rows = [r for r in self.rows.get(table, []) if r[0] in parameters["uris"]]
+        return type("Result", (), {"result_rows": rows})()
+
+
+def test_each_removed_message_is_expected_by_what_every_stored_version_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ns = gov.PERSON_MAIN_NS
+    msgs = {u: gov.person_turn(k, "cyX", "b") for k, u in enumerate(["t-0", "t-1", "t-2"])}
+    stored = _Stored(
+        {
+            # t-0: an older document row holds it; t-1: only an older chunk, once a merge
+            # folded its document rows; t-2: nothing below its head.
+            "documents": [("t-0", msgs["t-0"]), ("t-2", "thanks, filed")],
+            "chunks": [("t-1", "Robin: " + msgs["t-1"]), ("t-2", "thanks, filed")],
+        },
+        heads={"t-0", "t-1", "t-2"},
+    )
+    run = type("Run", (), {"ch": stored, "result": {}, "out": ""})()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    g.canary = "cyX"
+    g.removed = [(ns, u, m) for u, m in msgs.items()]
+    sent: list[list[tuple[str, str, dict[str, Any]]]] = []
+    monkeypatch.setattr(gov, "reingest", lambda _g, files, _step: sent.append(list(files)))
+    monkeypatch.setattr(gov, "wait_rising", lambda read, *_a, **_k: read())
+    assert gov.remove_messages(g) == {
+        f"{ns}/t-0": "erased",
+        f"{ns}/t-1": "erased",
+        f"{ns}/t-2": "already_removed",
+    }
+    # Each thread is stored again with the newer reply alone.
+    assert [(u, [t["speaker_email"] for t in d["turns"]]) for _n, u, d in sent[0]] == [
+        (u, [gov.OTHER_EMAIL]) for u in msgs
+    ]
+    assert {sql.split("FROM loom.", 1)[1].split(" ", 1)[0] for sql in stored.sent} == {
+        "documents",
+        "chunks",
+    }
+    # A thread whose head still holds the person misses, and no status is expected of it.
+    stored.heads = {"t-0"}
+    assert gov.remove_messages(g) == {f"{ns}/t-0": "erased"}
+    assert g.leg.misses == ["remove-messages: 2 threads still hold the person's message"]
+
+
 def test_a_stale_or_too_large_confirmation_misses() -> None:
     stale = {"error": {"code": "PRECONDITION_FAILED", "details": {"reason": "preview_stale"}}}
     assert gov.confirm_misses(412, stale) == ["refused 412 preview_stale"]
@@ -2102,7 +2402,7 @@ def test_a_stale_or_too_large_confirmation_misses() -> None:
 def _receipt(**over: Any) -> dict[str, Any]:
     base = {
         "already_removed": 40,
-        "documents_rewritten": 60,
+        "copies_purged": 60,
         "derived_erased": {"memory": 100, "document": 50},
         "derived_scrubbed": {"memory": 50},
         "added_erased": {"memory": 3},
@@ -2131,6 +2431,11 @@ def test_the_receipt_counts_each_derived_and_added_row() -> None:
     assert gov.receipt_misses(short, **expect) == ["derived_erased 10, under 150"]
     wrong = _receipt(already_removed=41)
     assert gov.receipt_misses(wrong, **expect) == ["already_removed 41, expected 40"]
+    # A removed message a stored version holds is erased with its document's versions.
+    kept = _receipt(copies_purged=59, documents_rewritten=10_000)
+    assert gov.receipt_misses(kept, **expect) == [
+        "copies_purged 59, under the 60 removed messages a stored version holds"
+    ]
 
 
 def test_the_receipts_must_count_the_rows_outside_the_requesters_view() -> None:
@@ -2397,6 +2702,59 @@ def test_the_residue_scan_skips_only_the_documents_the_erasure_recorded_held() -
     assert gov.split_residue(hits, set()) == (5, 0)
 
 
+class _PgScan:
+    """A Postgres answering the residue scan: text columns per table, the rows each table
+    holds the canary in, a table whose read fails."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, str]] = []
+
+    async def fetch(self, sql: str) -> list[tuple[str, str]]:
+        assert sql == gov.PG_TEXT_COLUMNS_SQL
+        return [("memory_current", "row"), ("memory_journal", "payload"), ("tasks", "brief")]
+
+    async def fetchval(self, sql: str, tok: str) -> int:
+        self.reads.append((sql, tok))
+        if '"tasks"' in sql:
+            raise RuntimeError("permission denied")
+        return 2 if '"memory_current"' in sql else 0
+
+
+def test_under_postgres_the_residue_scan_reads_every_postgres_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg = _PgScan()
+    monkeypatch.setattr(gov, "_pg_run", lambda _env, fn: asyncio.run(fn(pg)))
+    hits, gaps = gov.pg_canary_hits({}, "CYabc")
+    assert hits == {"pg:loom.memory_current": 2}
+    # A table the scan could not read is a gap, which fails the run as a hit does.
+    assert gaps == ["pg:loom.tasks (scan failed)"]
+    assert pg.reads[0] == (
+        'SELECT count(*) FROM loom."memory_current" WHERE strpos(lower("row"::text), $1) > 0',
+        "cyabc",
+    )
+
+    class _Report:
+        unexpected = [type("Hit", (), {"table": "audit_log", "rows": 1})()]
+        census_gaps: list[str] = []
+
+    monkeypatch.setattr(
+        gov, "ch_kwargs", lambda _env: {"host": "h", "port": 8123, "username": "u", "password": "p"}
+    )
+    monkeypatch.setattr("bench.erasure_compliance.scan", lambda *_a: _Report())
+    monkeypatch.setattr(gov, "doc_canary_hits", lambda _g, _c: {("ns", "doc"): 3})
+    monkeypatch.setattr(gov, "held_documents", lambda _g, _ids: set())
+    monkeypatch.setattr(gov, "pg_canary_hits", lambda _env, _c: ({"pg:loom.memory_current": 2}, []))
+    run = type("Run", (), {"env": {}})()
+    for authority, residue, tables in (
+        ("postgres", 6, ["audit_log", "pg:loom.memory_current"]),
+        ("clickhouse", 4, ["audit_log"]),
+    ):
+        g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), authority)  # type: ignore[arg-type]
+        scanned = gov.canary_residue(g, "cyabc", ["e1"])
+        assert (scanned["residue"], scanned["tables"]) == (residue, tables)
+
+
 def test_the_second_erasure_must_be_refused_naming_only_edited_documents() -> None:
     edited = {("gov-second", "changes/request-0"), ("gov-second", "changes/request-1")}
     body = {
@@ -2541,10 +2899,13 @@ def test_the_person_items_carry_the_canary_and_shared_ones_another_author() -> N
     speakers = [t["speaker_email"] for t in doc["turns"]]
     assert speakers == [gov.PERSON_EMAIL, gov.OTHER_EMAIL, gov.PERSON_EMAIL]
     assert all("cyX" in t["text"] for t in doc["turns"] if t["speaker_email"] == gov.PERSON_EMAIL)
-    dropped = gov.transcript(
-        3, "Item 3", (gov.PERSON_NAME, gov.PERSON_EMAIL), "cyX", shared=True, drop_b=True
-    )
-    assert len(dropped["turns"]) == 2
+    # A removed message's thread: the person's message, then a newer reply that stays.
+    sent = gov.thread(7, "cyX")
+    assert [t["speaker_email"] for t in sent["turns"]] == [gov.PERSON_EMAIL, gov.OTHER_EMAIL]
+    assert sent["turns"][0]["text"] == gov.person_turn(7, "cyX", "b")
+    removed = gov.thread(7, "cyX", person=False)
+    assert [t["speaker_email"] for t in removed["turns"]] == [gov.OTHER_EMAIL]
+    assert gov.PERSON_EMAIL not in json.dumps(removed) and "cyX" not in json.dumps(removed)
     quote = gov.derived_text(1, 3, "cyX", "quotes")
     assert gov.holds_run(gov.person_turn(3, "cyX", "a"), quote)
     assert not gov.holds_run(gov.person_turn(3, "cyX", "a"), gov.derived_text(1, 3, "cyX", "names"))
@@ -2583,6 +2944,14 @@ def test_the_three_legs_run_only_when_named_and_the_governance_leg_last() -> Non
     ]
     assert set(dsc.EXTRA_LEGS) <= dsc.MIXED
     assert set(dsc.EXTRA_LEGS) <= set(dsc.RUNNERS)
+    # `--leg all` runs every leg in order, as a run that admits its class must.
+    assert dsc.ordered_legs([dsc.EVERY_LEG]) == list(dsc.ALL_LEGS)
+    assert dsc.ordered_legs(["backfill", dsc.EVERY_LEG]) == list(dsc.ALL_LEGS)
+    args = dsc.parser().parse_args(
+        ["--capacity-class", "10m", "--corpus", "random", "--dim", "8"]
+        + ["--spend-cap-usd", "1", "--tokens", "t.json", "--leg", "all"]
+    )
+    assert dsc.ordered_legs(args.leg) == list(dsc.ALL_LEGS)
 
 
 def test_the_offline_checks_read_the_shape_file_and_the_earlier_report(tmp_path: Path) -> None:
@@ -2611,6 +2980,30 @@ def test_the_offline_checks_read_the_shape_file_and_the_earlier_report(tmp_path:
     assert [c.refusal for c in rateless if c.refusal] == [
         "the --plan-rates report holds no audit and receipt rates"
     ]
+
+
+def _failover(authority: str, verdict: str = "pass") -> dict[str, Any]:
+    """A class report's failover leg: one row on a deployment of `authority`."""
+    shape = {"name": "acme", "kind": "two_replica", "authority": authority}
+    return {"leg": {**dsc.row(verdict, "measured"), "measured": {"shape": shape}}}  # type: ignore[arg-type]
+
+
+def test_a_class_is_admitted_only_once_a_failover_row_passed_on_each_authority() -> None:
+    ours = {"failover": _failover("clickhouse")}
+    other = {"class": "10m", "legs": {"failover": _failover("postgres")}}
+    assert dsc.proved_authorities(ours, "10m", other, "pg.json") == {
+        "postgres": "pg.json",
+        "clickhouse": "this run",
+    }
+    # Another class's report, a failed row or the same authority again proves nothing new.
+    assert dsc.proved_authorities(ours, "100m", other, "pg.json") == {"clickhouse": "this run"}
+    failed = {"class": "10m", "legs": {"failover": _failover("postgres", "fail")}}
+    assert dsc.proved_authorities(ours, "10m", failed, "pg.json") == {"clickhouse": "this run"}
+    same = {"class": "10m", "legs": {"failover": _failover("clickhouse")}}
+    assert dsc.proved_authorities(ours, "10m", same, "ch.json") == {"clickhouse": "this run"}
+    assert (
+        dsc.proved_authorities({"failover": _failover("clickhouse", "fail")}, "10m", {}, "") == {}
+    )
 
 
 def _class_args(tmp_path: Path, *extra: str) -> list[str]:
@@ -2669,6 +3062,18 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
     )
     assert dsc.main(unplanned) == 3
     assert "not ready: governance: no --plan-rates report" in capsys.readouterr().err
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"class": "10m", "legs": {"failover": _failover("postgres")}}))
+    named = _class_args(
+        tmp_path, "--base-url", "https://loom.example.com", "--other-authority-report", str(other)
+    )
+    assert dsc.main(named) == 0
+    assert "other authority report: a passing postgres failover row of class 10m" in (
+        capsys.readouterr().out
+    )
+    other.write_text("[1]")
+    assert dsc.main(named) == 3
+    assert f"not ready: {other}: not a JSON object" in capsys.readouterr().err
 
 
 def test_the_class_run_help_names_the_legs_and_their_flags() -> None:

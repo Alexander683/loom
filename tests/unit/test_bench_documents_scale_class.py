@@ -3010,13 +3010,30 @@ def _legs(verdict: str) -> dict[str, dict[str, Any]]:
     return legs
 
 
+# A passing failover row of each memory authority: this run's and another run's.
+BOTH: dict[str, str] = {"clickhouse": "this run", "postgres": "other.json"}
+
+
 def test_the_class_is_admitted_only_when_every_row_that_counts_passes() -> None:
-    passed = dsc.roll_up(_legs("pass"), admitted=True)
+    passed = dsc.roll_up(_legs("pass"), admitted=True, proved=BOTH)
     assert passed["admits_class"] is True
     assert passed["rows"]["ivf-vs-scan.comparison"] == "withheld"
     assert passed["not_counted"] == ["backfill.copy", "ivf-vs-scan.comparison"]
+    assert (passed["authorities"], passed["needs"]) == (BOTH, [])
     for verdict in ("fail", "unresolved", "withheld"):
-        assert dsc.roll_up(_legs(verdict), admitted=True)["admits_class"] is False
+        assert dsc.roll_up(_legs(verdict), admitted=True, proved=BOTH)["admits_class"] is False
+
+
+@pytest.mark.parametrize(
+    "proved", [{}, {"clickhouse": "this run"}, {"postgres": "this run"}], ids=["none", "ch", "pg"]
+)
+def test_one_run_never_admits_its_class_without_the_other_authoritys_failover_row(
+    proved: dict[str, str],
+) -> None:
+    got = dsc.roll_up(_legs("pass"), admitted=True, proved=proved)
+    assert got["admits_class"] is False
+    assert got["needs"] == [a for a in dsc.AUTHORITIES if a not in proved]
+    assert got["authorities"] == proved
 
 
 def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
@@ -3024,21 +3041,23 @@ def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
     cold: dict[str, Any] = {}
     dsc.cold(_run(), cold.__setitem__)
     legs["cold"] = cold
-    assert dsc.roll_up(legs, admitted=True)["admits_class"] is False
+    assert dsc.roll_up(legs, admitted=True, proved=BOTH)["admits_class"] is False
 
 
 def test_a_setting_a_sweep_left_moved_keeps_the_class_out() -> None:
-    got = dsc.roll_up(_legs("pass"), admitted=True, unrestored={"knowledge_bm25_prune_min_chunks"})
+    got = dsc.roll_up(
+        _legs("pass"), admitted=True, unrestored={"knowledge_bm25_prune_min_chunks"}, proved=BOTH
+    )
     assert got["admits_class"] is False
     assert got["unrestored"] == ["knowledge_bm25_prune_min_chunks"]
     assert dsc.roll_up(_legs("pass"), admitted=True)["unrestored"] == []
 
 
 def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -> None:
-    assert dsc.roll_up(_legs("pass"), admitted=False)["admits_class"] is False
+    assert dsc.roll_up(_legs("pass"), admitted=False, proved=BOTH)["admits_class"] is False
     legs = _legs("pass")
     del legs["backfill"]
-    got = dsc.roll_up(legs, admitted=True)
+    got = dsc.roll_up(legs, admitted=True, proved=BOTH)
     assert got["admits_class"] is False
     assert got["not_run"] == ["backfill"]
 
@@ -3047,6 +3066,6 @@ def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -
 def test_a_class_run_without_an_extra_leg_admits_nothing(extra: str) -> None:
     legs = _legs("pass")
     del legs[extra]
-    got = dsc.roll_up(legs, admitted=True)
+    got = dsc.roll_up(legs, admitted=True, proved=BOTH)
     assert got["admits_class"] is False
     assert got["not_run"] == [extra]

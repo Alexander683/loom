@@ -63,6 +63,7 @@ import threading
 import time
 import uuid
 import zipfile
+from array import array
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -90,6 +91,7 @@ from bench.scale_load import (
     open_loop_at,
     schedule,
 )
+from server.auth import pg_revocation
 from server.core import governance_journal_store as journal_store
 from server.core.datetimes import as_aware_utc
 from server.core.naming import not_reserved_sql, shadow_of
@@ -102,6 +104,7 @@ from server.erasure.domain.speaker_match import QUOTE_RUN, quote_runs, quoted_ru
 from server.knowledge.domain.chunk_terms import VERSION_ID_SQL
 from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
+from server.knowledge.domain.vector_copy import keyed_copy_sql
 from server.memory.api.ops_loom_search import search as search_op
 from server.memory.app.decision_cascade import DISCOVERY_EVERY, ROTATE_EVERY_S
 from server.memory.domain.labels import run_key
@@ -129,7 +132,7 @@ NAMES_SHARE: Final = 0.5  # at least half name the person only, the rest quote t
 REVISED_ITEMS: Final = 100  # revised by other authors outside the person's passages
 REVISED_DERIVED_OUTSIDE: Final = 50  # quoting rows revised outside the quote: still erased
 REVISED_DERIVED_CLEARED: Final = 50  # quoting rows revised to hold none of it: kept, scrubbed
-REMOVED_MESSAGES: Final = 100  # previewed messages removed by retention and upstream deletion
+REMOVED_MESSAGES: Final = 100  # previewed messages removed from threads that keep a newer one
 QUOTES_ONLY_REMOVED: Final = 100  # quoting rows that quote only removed messages
 DERIVED_ONE_KIND_ONE_NS: Final = 1_000  # past the listing cap, counted in derived_more
 DOCS_LISTED_CAP: Final = 1_000  # the shipped caps the previews run under
@@ -1665,27 +1668,88 @@ def journal_configured(run: dsc.ClassRun) -> bool:
     return True
 
 
-def outbox_since(run: dsc.ClassRun, authority: Authority, t0: datetime) -> list[tuple[str, str]]:
-    """(record id, kind) of each journal record written since `t0`."""
+# The restrictive changes on two replicas, by the name each reply and its journal record
+# go under.
+RESTRICTIVE: Final = ("revocation", "legal hold", "memory deletion")
+# The kind of a revocation's journal record, its table's name. The record is filed on the
+# deployment, under no org, and `/oauth/revoke` takes no request id, so the record is told
+# apart by the token key its body names.
+REVOCATION_KIND: Final = "revoked_tokens"
+
+
+def journal_rows(
+    run: dsc.ClassRun, authority: Authority, t0: datetime, rids: Mapping[str, str], jti: str
+) -> list[tuple[str, str]]:
+    """(record id, change) of each journal record the restrictive changes wrote since
+    `t0`, read from the outbox where the memory authority keeps it: those whose change id
+    is the request id of a change (`rids`, by change), and the revocation's of the token
+    key `jti`."""
+    change_of = {rid: change for change, rid in rids.items()}
     if authority == "postgres":
 
         async def read(pg: Any) -> list[tuple[str, str]]:
             rows = await pg.fetch(
-                "SELECT record_id::text, kind FROM loom.governance_outbox "
-                "WHERE committed_at >= $1 AND org = $2",
+                "SELECT record_id::text, change_id FROM loom.governance_outbox "
+                "WHERE committed_at >= $1 AND ((org = $2 AND change_id = ANY($3::text[])) "
+                "OR (org = '' AND kind = $4 AND strpos(body, $5) > 0))",
                 t0,
                 ds.ORG,
+                list(change_of),
+                REVOCATION_KIND,
+                jti,
             )
             return [(str(r[0]), str(r[1])) for r in rows]
 
-        return _pg_run(run.env, read)
-    rows = run.ch.query(
-        "SELECT toString(record_id), kind FROM loom.governance_outbox "
-        "WHERE committed_at >= {t0:DateTime64(6)} AND org = {org:String}",
-        parameters={"t0": t0.replace(tzinfo=None), "org": ds.ORG},
-        settings=comment("failover", "journal"),
-    ).result_rows
-    return [(str(r), str(k)) for r, k in rows]
+        rows = _pg_run(run.env, read)
+    else:
+        rows = run.ch.query(
+            "SELECT toString(record_id), change_id FROM loom.governance_outbox "
+            "WHERE committed_at >= {t0:DateTime64(6)} AND ((org = {org:String} "
+            "AND change_id IN {rids:Array(String)}) OR (org = '' AND kind = {kind:String} "
+            "AND position(body, {jti:String}) > 0))",
+            parameters={
+                "t0": t0.replace(tzinfo=None),
+                "org": ds.ORG,
+                "rids": list(change_of),
+                "kind": REVOCATION_KIND,
+                "jti": jti,
+            },
+            settings=comment("failover", "journal"),
+        ).result_rows
+    return [(str(r), change_of.get(str(c), "revocation")) for r, c in rows]
+
+
+def unjournalled(changes: Iterable[str]) -> list[str]:
+    """Each restrictive change no journal record of `changes` (the change of each) came
+    from."""
+    wrote = set(changes)
+    return [f"the {c} wrote no governance journal record" for c in RESTRICTIVE if c not in wrote]
+
+
+def revocation_held(run: dsc.ClassRun, shape: Shape, replica: Replica, jti: str, step: str) -> bool:
+    """Whether the revocation of the token key `jti` is stored where the memory authority
+    keeps revocations: on `replica` alone, read sequentially, or in Postgres, under the
+    kind and key it is stored by there (`pg_revocation.split`)."""
+    if shape.authority == "postgres":
+        kind, key = pg_revocation.split(jti)
+
+        async def read(pg: Any) -> int:
+            return int(
+                await pg.fetchval(
+                    "SELECT count(*) FROM loom.revoked_tokens WHERE kind = $1 AND key = $2",
+                    kind,
+                    key,
+                )
+            )
+
+        return _pg_run(run.env, read) == 1
+    stored = replica_query(
+        replica,
+        "SELECT count() FROM loom.revoked_tokens FINAL WHERE jti = {jti:String}",
+        {"jti": jti},
+        settings=sequential("failover", step),
+    )
+    return int(stored[0][0]) == 1
 
 
 def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
@@ -1734,6 +1798,10 @@ def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
             leg.keep(f"restrictive.{shape.authority}", part)
             return
         t0 = datetime.now(UTC)
+        rids = {
+            "legal hold": request_id("failover", step, "hold"),
+            "memory deletion": request_id("failover", step, "delete"),
+        }
         with stopped(shape, shape.replicas[1].name):
             replies = {"revocation": revoke(run.base_url, token)}
             replied = {"revocation": time.time()}
@@ -1745,7 +1813,7 @@ def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
                     "reason": "bench matter",
                     "targets": [{"kind": "document", "value": doc["source_uri"]}],
                 },
-                request_id("failover", step, "hold"),
+                rids["legal hold"],
             )
             replied["legal hold"] = time.time()
             replies["memory deletion"] = api.post(
@@ -1756,7 +1824,7 @@ def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
                     "agent": dsc.AGENT,
                     "memory_key": "restrictive/forget",
                 },
-                request_id("failover", step, "delete"),
+                rids["memory deletion"],
             )
             replied["memory deletion"] = time.time()
             leg.check(step, change_misses(replies))
@@ -1786,20 +1854,16 @@ def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
                 misses.append("the deleted memory still reads")
             leg.check(step, misses)
             if journal:
-                part["journal"] = journal_records(leg, shape, step, t0, replied)
+                part["journal"] = journal_records(
+                    leg, shape, step, t0, replied, rids, claim(token, "jti")
+                )
             else:
                 leg.parts_withheld.append(f"{step}: journal records: {dsc.NotBuilt(NO_JOURNAL)}")
         part["catch_up_s"] = wait_caught_up(shape)
         back = shape.replicas[1]
         sql = sequential("failover", step)
-        revoked = replica_query(
-            back,
-            "SELECT count() FROM loom.revoked_tokens FINAL WHERE jti = {jti:String}",
-            {"jti": claim(token, "jti")},
-            settings=sql,
-        )[0][0]
-        if int(revoked) != 1:
-            leg.miss(f"{step}: the returned replica does not hold the revocation")
+        if not revocation_held(run, shape, back, claim(token, "jti"), step):
+            leg.miss(f"{step}: the revocation is not stored once the replica is back")
         if hold.get("hold_id"):
             state = replica_query(
                 back,
@@ -1825,25 +1889,26 @@ def restrictive_changes(leg: Leg, shape: Shape, journal: bool) -> None:
 
 
 def journal_records(
-    leg: Leg, shape: Shape, step: str, t0: datetime, replied: Mapping[str, float]
+    leg: Leg,
+    shape: Shape,
+    step: str,
+    t0: datetime,
+    replied: Mapping[str, float],
+    rids: Mapping[str, str],
+    jti: str,
 ) -> dict[str, float | None]:
-    """Each journal record the changes since `t0` wrote, by record id: seconds from its
-    change's reply (`replied`, by change) to its landing, judged against `JOURNAL_LAND_S`;
-    None for one that never landed."""
-    kinds = dict(outbox_since(leg.run, shape.authority, t0))
-    if not kinds:
-        leg.miss(f"{step}: the changes wrote no governance journal record")
-    landed = journal_landed(leg.run, list(kinds), JOURNAL_LAND_S * 2)
-    by_record = {r: replied[_change_of(k)] for r, k in kinds.items()}
+    """Each journal record the restrictive changes since `t0` wrote (`journal_rows`), by
+    record id: seconds from its change's reply (`replied`, by change) to its landing,
+    judged against `JOURNAL_LAND_S`; None for one that never landed. A change that wrote
+    no record misses, naming it."""
+    records = dict(journal_rows(leg.run, shape.authority, t0, rids, jti))
+    leg.check(step, unjournalled(records.values()))
+    if not records:
+        return {}
+    landed = journal_landed(leg.run, list(records), JOURNAL_LAND_S * 2)
+    by_record = {r: replied[change] for r, change in records.items()}
     leg.check(step, land_misses(by_record, landed))
     return {r: None if at is None else round(at - by_record[r], 1) for r, at in landed.items()}
-
-
-def _change_of(kind: str) -> str:
-    """The change a journal record's kind came from."""
-    if "revok" in kind:
-        return "revocation"
-    return "legal hold" if "hold" in kind else "memory deletion"
 
 
 def failover(run: dsc.ClassRun, put: dsc.Put) -> None:
@@ -1902,7 +1967,7 @@ SAMPLE_TEXT: Final = "sample row {} written after reading the revoked input"
 
 def label_set_inputs(entries: Sequence[str], n: int = LABEL_SETS) -> list[tuple[str, ...]]:
     """`n` distinct pairs of the input entries, in a fixed order: the label sets the
-    shadows cycle through."""
+    shadows' copied documents are spread over."""
     pairs: list[tuple[str, ...]] = [(a, b) for i, a in enumerate(entries) for b in entries[i + 1 :]]
     if len(pairs) < n:
         raise ValueError(f"{len(entries)} inputs make {len(pairs)} pairs, fewer than {n}")
@@ -1946,20 +2011,81 @@ def share_withheld(
     )
 
 
-def shadow_copy_sql() -> str:
-    """Rows `offset` to `offset + rows` of a target's chunks copied into its shadow with a
-    label set cycled by row number and no removal entry: real corpus rows and vectors, and
-    an insert that changes no existing row."""
+def _picked(columns: str) -> str:
+    """`columns` of a target's chunk rows `offset` to `offset + rows`, along the chunks'
+    sort key, which a read in that order stops at."""
     return (
-        "INSERT INTO loom.chunks SELECT * REPLACE ("
-        "{shadow:String} AS namespace, "
-        "concat({prefix:String}, source_uri) AS source_uri, "
-        "{sets:Array(UInt64)}[1 + (rowNumberInAllBlocks() + {offset:UInt64}) "
-        "% length({sets:Array(UInt64)})] AS label_set_id, "
-        "{removed:Array(String)} AS reach_removed) "
-        "FROM (SELECT * FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
-        "ORDER BY source_uri, chunk_idx LIMIT {rows:UInt64} OFFSET {offset:UInt64})"
+        f"SELECT {columns} FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY embedding_model, source_uri, chunk_idx, doc_version "
+        "LIMIT {rows:UInt64} OFFSET {offset:UInt64}"
     )
+
+
+def _label_sql(uri: str) -> str:
+    """The label set of a copied row: one of the bound sets, chosen by the target address
+    `uri` (a SQL expression), so a document's chunks, their copy rows and its row share
+    one set, which every batch of a copy chooses alike."""
+    return "{sets:Array(UInt64)}[1 + cityHash64(" + uri + ") % length({sets:Array(UInt64)})]"
+
+
+# The copy rows a shadow copy reads its vectors from: the picked chunks' own, pruned by
+# their addresses (`vector_copy.keyed_copy_sql`).
+_PICKED_ADDRESSES: Final = f"c.source_uri IN ({_picked('source_uri')})"
+_SHADOW_LABEL: Final = _label_sql("k.source_uri")
+# A copied chunk's copy row columns, as a write stores a shadow's: its set is its label
+# set (`vi.copy_set_id`), in the fresh tier (`cid` and `band` 0).
+_COPY_ROW_COLUMNS: Final = (
+    "org, namespace, embedding_model, set_id, source_uri, chunk_idx, doc_version, hidden, "
+    "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "
+    "created_at, retention_days, org_retention_days, warm_days"
+)
+SHADOW_COPY_ROWS_SQL: Final = f"INSERT INTO loom.chunk_ivf ({_COPY_ROW_COLUMNS}) " + keyed_copy_sql(
+    "{org:String}, {shadow:String}, k.embedding_model, "
+    f"{_SHADOW_LABEL}, concat({{prefix:String}}, k.source_uri), k.chunk_idx, "
+    f"k.doc_version, k.hidden, k.agent, k.user_id, k.session_id, {_SHADOW_LABEL}, "
+    "{removed:Array(String)}, c.embed_input_sha256, c.embedding, k.created_at, "
+    "k.retention_days, k.org_retention_days, k.warm_days",
+    _picked(
+        "embedding_model, embedding_dim, source_uri, chunk_idx, doc_version, hidden, "
+        "agent, user_id, session_id, created_at, retention_days, org_retention_days, "
+        "warm_days"
+    ),
+    namespace="{ns:String}",
+    addresses=_PICKED_ADDRESSES,
+)
+# The copied chunks themselves, every column the target's but the shadow's name, the
+# copy's address, the label columns and the vector, which a target's chunk does not hold
+# (`vector_copy.drops_vector`) and a shadow's must: its search scans its chunks until its
+# copy is filled.
+SHADOW_CHUNKS_SQL: Final = "INSERT INTO loom.chunks " + keyed_copy_sql(
+    "k.* REPLACE ({shadow:String} AS namespace, "
+    "concat({prefix:String}, k.source_uri) AS source_uri, "
+    f"{_SHADOW_LABEL} AS label_set_id, {{removed:Array(String)}} AS reach_removed, "
+    "c.embedding AS embedding)",
+    _picked("*"),
+    namespace="{ns:String}",
+    addresses=_PICKED_ADDRESSES,
+)
+# The target's document row of each address the shadow's copy holds chunks of under
+# `prefix` and no row of yet, under the label the address's chunks carry and an id of
+# its own.
+SHADOW_DOCUMENTS_SQL: Final = (
+    "INSERT INTO loom.documents SELECT d.* REPLACE ({shadow:String} AS namespace, "
+    "concat({prefix:String}, d.source_uri) AS source_uri, generateUUIDv4() AS doc_id, "
+    f"{_label_sql('d.source_uri')} AS label_set_id, "
+    "{removed:Array(String)} AS reach_removed) "
+    "FROM (SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND concat({prefix:String}, source_uri) IN ("
+    "SELECT source_uri FROM loom.chunks WHERE org = {org:String} "
+    "AND namespace = {shadow:String} AND startsWith(source_uri, {prefix:String})) "
+    "AND concat({prefix:String}, source_uri) NOT IN ("
+    "SELECT source_uri FROM loom.documents WHERE org = {org:String} "
+    "AND namespace = {shadow:String} AND startsWith(source_uri, {prefix:String}))) AS d"
+)
+# What a copy into a shadow writes, in the order a write stores it: copy rows, chunks,
+# then, once every batch of a target is in, the documents.
+SHADOW_BATCH_SQL: Final = (SHADOW_COPY_ROWS_SQL, SHADOW_CHUNKS_SQL)
 
 
 def targets_of(run: dsc.ClassRun) -> dict[str, int]:
@@ -2143,14 +2269,20 @@ COPIED_SQL: Final = (
 )
 
 
+# The tables a copy into a shadow writes, in the order `clear_copies` deletes from them:
+# the chunks before their copy rows, as the retired-version purge deletes them.
+COPY_TABLES: Final = ("chunks", "chunk_ivf", "documents")
+
+
 def clear_copies(run: dsc.ClassRun, targets: Iterable[str]) -> int:
-    """Delete the rows an earlier run copied into the targets' shadows, so each phase
-    holds the share it names and the revoke copy the rows it wants; the rows deleted.
-    The postings the view wrote inside each copy's insert go after the rows, in one
-    delete, since each is a pass over every part of the shadows: every posting in the
-    shadows but those of the versions still there, the revoke parts' sample writes, which
-    the server stored and the mix, not running yet, cannot add to. The term frequencies,
-    an aggregate, stay, as they do after the server's own deletes."""
+    """Delete the rows an earlier run copied into the targets' shadows, from each table
+    of `COPY_TABLES` that holds some, so each phase holds the share it names and the
+    revoke copy the rows it wants; the chunks deleted. The postings the view wrote inside
+    each chunk copy go after the chunks, in one delete, since each is a pass over every
+    part of the shadows: every posting in the shadows but those of the versions still
+    there, the revoke parts' sample writes, which the server stored and the mix, not
+    running yet, cannot add to. The term frequencies, an aggregate, stay, as they do
+    after the server's own deletes."""
     params = {
         "org": ds.ORG,
         "shadows": [shadow_of(t) for t in targets],
@@ -2158,19 +2290,24 @@ def clear_copies(run: dsc.ClassRun, targets: Iterable[str]) -> int:
         "revokes": LAB_REVOKE_PREFIX,
     }
     settings = {**comment("labelled", "clear"), "max_execution_time": 0}
-    copied = int(
-        run.ch.query(
-            f"SELECT count() FROM loom.chunks WHERE {COPIED_SQL}",
-            parameters=params,
-            settings=settings,
-        ).result_rows[0][0]
-    )
-    if not copied:
-        return 0
+    held = {
+        table: int(
+            run.ch.query(
+                f"SELECT count() FROM loom.{table} WHERE {COPIED_SQL}",
+                parameters=params,
+                settings=settings,
+            ).result_rows[0][0]
+        )
+        for table in COPY_TABLES
+    }
     deletes = {**settings, "lightweight_deletes_sync": 2}
-    run.ch.command(
-        f"DELETE FROM loom.chunks WHERE {COPIED_SQL}", parameters=params, settings=deletes
-    )
+    for table, rows in held.items():
+        if rows:
+            run.ch.command(
+                f"DELETE FROM loom.{table} WHERE {COPIED_SQL}", parameters=params, settings=deletes
+            )
+    if not (copied := held["chunks"]):
+        return 0
     kept = run.ch.query(
         f"SELECT groupUniqArray({VERSION_ID_SQL}) FROM loom.chunks "
         "WHERE org = {org:String} AND namespace IN {shadows:Array(String)}",
@@ -2197,37 +2334,36 @@ def seed_shadows(
     prefix: str = LAB_PREFIX,
     removed: Sequence[str] = (),
 ) -> dict[str, int]:
-    """Each target's shadow topped up to `want[target]` rows copied under `prefix`; the
-    rows each then holds there, read back, by target (`copies_off`). A copy goes without
+    """Each target's shadow topped up to `want[target]` rows copied under `prefix`, as a
+    write stores a shadow's rows: their copy rows, the chunks with their vectors, and the
+    documents they belong to. The rows each shadow then holds there, read back, by target
+    (`copies_off`). The chunks go `INSERT_BATCH` at a time, since each batch holds its
+    picked rows in memory while their vectors stream from the copy. A copy goes without
     block deduplication: it repeats a copy an earlier run made and `clear_copies`
     deleted, which a build that deduplicates an insert from a select would skip as a
     block it already holds."""
     have = held_shadow_rows(run, targets, prefix)
+    settings = {**comment("labelled", step), "max_execution_time": 0, "insert_deduplicate": 0}
     written = 0
     for ns, rows in targets.items():
         start = have.get(ns, 0)
-        add = min(want.get(ns, 0), rows) - start
-        if add <= 0:
+        end = min(want.get(ns, 0), rows)
+        if end <= start:
             continue
-        run.ch.command(
-            shadow_copy_sql(),
-            parameters={
-                "shadow": shadow_of(ns),
-                "prefix": prefix,
-                "sets": list(sets),
-                "removed": list(removed),
-                "org": ds.ORG,
-                "ns": ns,
-                "rows": add,
-                "offset": start,
-            },
-            settings={
-                **comment("labelled", step),
-                "max_execution_time": 0,
-                "insert_deduplicate": 0,
-            },
-        )
-        written += add
+        params = {
+            "shadow": shadow_of(ns),
+            "prefix": prefix,
+            "sets": list(sets),
+            "removed": list(removed),
+            "org": ds.ORG,
+            "ns": ns,
+        }
+        for offset in range(start, end, INSERT_BATCH):
+            batch = {**params, "rows": min(INSERT_BATCH, end - offset), "offset": offset}
+            for sql in SHADOW_BATCH_SQL:
+                run.ch.command(sql, parameters=batch, settings=settings)
+        run.ch.command(SHADOW_DOCUMENTS_SQL, parameters=params, settings=settings)
+        written += end - start
     progress("labelled", step, f"{written:,} shadow rows written")
     return held_shadow_rows(run, targets, prefix) if written else have
 
@@ -3040,22 +3176,61 @@ def row_key(section: str, row: Mapping[str, Any]) -> str:
     return json.dumps(row, sort_keys=True, default=str)
 
 
+# The row hashes a section holds in memory before it appends them to its file.
+TALLY_BLOCK = 1 << 20
+
+
 @dataclass
 class Tally:
-    """One export section's rows as they are read: how many, and how many repeat a row
-    read before. Each row is kept as the 64-bit hash of its key (`row_key`) alone, so a
-    section of tens of millions of rows is judged without holding its rows, at odds of a
-    false repeat under one in ten thousand."""
+    """One export section's rows as they are read: how many, and how many repeat another.
+    Each row is kept as the 64-bit hash of its key (`row_key`) alone, 8 bytes, appended to
+    a temporary file a block at a time; the repeats are counted once, by sorting the hashes
+    in place, so a section of hundreds of millions of rows is judged without holding its
+    rows. The odds of a false repeat among n rows are about n²/2⁶⁵: 3e-6 at ten million
+    rows, 7e-3 at five hundred million."""
 
     rows: int = 0
-    twice: int = 0
-    seen: set[int] = field(default_factory=set, repr=False)
+    _block: array[int] = field(default_factory=lambda: array("Q"), repr=False)
+    _spill: IO[bytes] | None = field(default=None, repr=False)
+    _counted: tuple[int, int] = (0, 0)  # (rows, repeats among them)
 
     def add(self, section: str, row: Mapping[str, Any]) -> None:
-        key = hash(row_key(section, row))
-        self.twice += key in self.seen
-        self.seen.add(key)
+        self._block.append(hash(row_key(section, row)) & 0xFFFF_FFFF_FFFF_FFFF)
         self.rows += 1
+        if len(self._block) >= TALLY_BLOCK:
+            self._flush()
+
+    def _flush(self) -> None:
+        if self._spill is None:
+            self._spill = tempfile.TemporaryFile()
+        self._spill.seek(0, os.SEEK_END)
+        self._block.tofile(self._spill)
+        del self._block[:]
+
+    @property
+    def twice(self) -> int:
+        """The rows that repeat one read before, counted once per row count."""
+        if self._counted[0] != self.rows:
+            self._counted = (self.rows, self._repeats())
+        return self._counted[1]
+
+    def _repeats(self) -> int:
+        import numpy
+
+        if self._spill is None:
+            hashes = numpy.frombuffer(self._block, dtype=numpy.uint64).copy()
+        else:
+            self._flush()
+            self._spill.flush()
+            hashes = numpy.memmap(self._spill, dtype=numpy.uint64, mode="r+")
+        hashes.sort()
+        # Equal neighbours, compared a block at a time so no row-sized mask is held.
+        return sum(
+            int(numpy.count_nonzero(part[1:] == part[:-1]))
+            for part in (
+                hashes[at - 1 : at + TALLY_BLOCK] for at in range(1, len(hashes), TALLY_BLOCK)
+            )
+        )
 
 
 def tallies(sections: Mapping[str, Iterable[Mapping[str, Any]]]) -> dict[str, Tally]:
@@ -3069,7 +3244,7 @@ def tallies(sections: Mapping[str, Iterable[Mapping[str, Any]]]) -> dict[str, Ta
 
 def export_misses(sections: Mapping[str, Tally], expected: Mapping[str, int]) -> list[str]:
     """A row an export returned twice, or a section short of its expected count."""
-    misses = [f"{name}: {t.twice} rows returned twice" for name, t in sections.items() if t.twice]
+    misses = [f"{name}: {n} rows returned twice" for name, t in sections.items() if (n := t.twice)]
     for name, want in expected.items():
         got = sections[name].rows if name in sections else 0
         if got < want:
@@ -3247,13 +3422,18 @@ def receipt_misses(
     added: int,
 ) -> list[str]:
     """What a person erasure's receipt must say: the removed messages by expected status,
-    the derived rows erased and scrubbed, and every added row erased, none refused."""
+    each `already_removed` one in that count and each `erased` one among the documents
+    whose versions were purged (`copies_purged`), the derived rows erased and scrubbed,
+    and every added row erased, none refused."""
     misses = []
     got_removed = int(receipt.get("already_removed") or 0)
     if got_removed != already_removed:
         misses.append(f"already_removed {got_removed}, expected {already_removed}")
-    if erased_removed and int(receipt.get("documents_rewritten") or 0) < erased_removed:
-        misses.append("removed messages held by retained revisions were not erased")
+    if (purged := int(receipt.get("copies_purged") or 0)) < erased_removed:
+        misses.append(
+            f"copies_purged {purged}, under the {erased_removed} removed messages "
+            "a stored version holds"
+        )
     erased = sum((receipt.get("derived_erased") or {}).values())
     if erased < derived_floor:
         misses.append(f"derived_erased {erased}, under {derived_floor}")
@@ -3733,11 +3913,10 @@ def transcript(
     canary: str,
     *,
     shared: bool,
-    drop_b: bool = False,
     other_text: str = "",
 ) -> dict[str, Any]:
     """A `.transcript.json` meeting in which the person speaks twice, with another author
-    between when `shared`; `drop_b` leaves the person's later message out."""
+    between when `shared`."""
     name, email = speaker
     turns = [
         {
@@ -3758,21 +3937,57 @@ def transcript(
                 "text": other_text or f"agreed on item {i}, the schedule holds for the team",
             }
         )
-    if not drop_b:
-        turns.append(
-            {
-                "speaker": name,
-                "speaker_email": email,
-                "start": 20.0,
-                "end": 29.0,
-                "text": person_turn(i, canary, "b"),
-            }
-        )
+    turns.append(
+        {
+            "speaker": name,
+            "speaker_email": email,
+            "start": 20.0,
+            "end": 29.0,
+            "text": person_turn(i, canary, "b"),
+        }
+    )
     participants = [{"name": name, "email": email}]
     if shared:
         participants.append({"name": OTHER_NAME, "email": OTHER_EMAIL})
     return {
         "title": title,
+        "started_at": "2026-01-05T10:00:00Z",
+        "participants": participants,
+        "turns": turns,
+    }
+
+
+def thread(i: int, canary: str, *, person: bool = True) -> dict[str, Any]:
+    """A `.transcript.json` thread in which the person's message (`person_turn` part `b`)
+    comes first and another author's newer reply follows. Without `person`, the thread as
+    a sync stores it once the person's message is removed upstream: the reply alone, so
+    its head no longer holds the person and the erasure records it by what its older
+    revision still holds (`removed_status`)."""
+    turns: list[dict[str, Any]] = []
+    participants: list[dict[str, str]] = []
+    if person:
+        turns.append(
+            {
+                "speaker": PERSON_NAME,
+                "speaker_email": PERSON_EMAIL,
+                "start": 0.0,
+                "end": 9.0,
+                "text": person_turn(i, canary, "b"),
+            }
+        )
+        participants.append({"name": PERSON_NAME, "email": PERSON_EMAIL})
+    turns.append(
+        {
+            "speaker": OTHER_NAME,
+            "speaker_email": OTHER_EMAIL,
+            "start": 10.0,
+            "end": 19.0,
+            "text": f"thanks, the item {i} figures are received and filed for the team",
+        }
+    )
+    participants.append({"name": OTHER_NAME, "email": OTHER_EMAIL})
+    return {
+        "title": f"Item {i} thread",
         "started_at": "2026-01-05T10:00:00Z",
         "participants": participants,
         "turns": turns,
@@ -3864,6 +4079,17 @@ async def write_all(
     return out
 
 
+def seed_writes(
+    g: Gov, token: str, calls: Sequence[tuple[str, dict[str, Any]]], step: str
+) -> list[dict[str, Any] | None]:
+    """`write_all` of seeding writes, their refusals a miss naming the step: a refused
+    write leaves out a row the checks after it judge as seeded."""
+    answers = asyncio.run(write_all(g.run, token, calls, step))
+    if refused := sum(answer is None for answer in answers):
+        g.leg.miss(f"{step}: {refused} of {len(calls)} writes refused")
+    return answers
+
+
 def derived_text(i: int, item: int, canary: str, basis: str) -> str:
     """A derived row's text: naming the person with the canary, or quoting a run of
     their words."""
@@ -3899,6 +4125,12 @@ def seed_person(g: Gov) -> dict[str, Any]:
             if shared:
                 g.shared.add(f"{ns}/{uri}")
             n += 1
+    # The threads whose message `changes_before_confirm` removes: items of their own, so
+    # the derived rows built from the items quote none of them.
+    for k in range(n, n + REMOVED_MESSAGES):
+        uri = f"meetings/thread-{k}"
+        files.append((PERSON_MAIN_NS, uri, thread(k, g.canary)))
+        g.removed.append((PERSON_MAIN_NS, uri, person_turn(k, g.canary, "b")))
     for k in range(EDITED_DESCRIPTIONS):
         uri = f"changes/request-{k}"
         files.append(
@@ -3932,7 +4164,6 @@ def seed_person(g: Gov) -> dict[str, Any]:
     # to their edges.
     outside_decisions = seed_outside_decisions(g, flat)
     edges_due = time.monotonic() + EDGES_DUE_S
-    removed_items = [f for f in flat if f"{f[0]}/{f[1]}" in g.shared][:REMOVED_MESSAGES]
     bot = mint_token(g.run, "bench-governance-bot", [*names, *derived_ns, ADDED_NS], "writer")
     memories: list[tuple[str, dict[str, Any]]] = []
     links: list[tuple[str, dict[str, Any]]] = []
@@ -3985,7 +4216,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
         )
         if basis == "quotes" and len(g.cleared) < REVISED_DERIVED_OUTSIDE + REVISED_DERIVED_CLEARED:
             g.cleared.append((ns, key, derived_text(i, idx, g.canary, basis)))
-    for k, (_src_ns, src_uri, idx) in enumerate(removed_items[:QUOTES_ONLY_REMOVED]):
+    for k, (_src_ns, src_uri, message) in enumerate(g.removed[:QUOTES_ONLY_REMOVED]):
         key = f"derived/quotes-removed-{k}"
         ns = derived_ns[k % len(derived_ns)]
         memories.append(
@@ -3996,7 +4227,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
                     "namespace": ns,
                     "agent": dsc.AGENT,
                     "memory_key": key,
-                    "value": "Quoted: " + person_turn(idx, g.canary, "b"),
+                    "value": "Quoted: " + message,
                 },
             )
         )
@@ -4013,9 +4244,10 @@ def seed_person(g: Gov) -> dict[str, Any]:
                 },
             )
         )
-    written = asyncio.run(write_all(run, token_of(run.admin), memories, "derived-memories"))
-    asyncio.run(write_all(run, token_of(run.admin), links, "derived-links"))
-    asyncio.run(write_all(run, token_of(run.admin), docs, "derived-documents"))
+    # The links after the memories they name: a link sent first is refused.
+    written = seed_writes(g, token_of(run.admin), memories, "derived-memories")
+    seed_writes(g, token_of(run.admin), links, "derived-links")
+    seed_writes(g, token_of(run.admin), docs, "derived-documents")
     shadows = seed_shadow_rows(g, bot, plan, flat)
     outside_rows = seed_outside(g, flat)
     added = [
@@ -4034,7 +4266,6 @@ def seed_person(g: Gov) -> dict[str, Any]:
     for answer in asyncio.run(write_all(run, token_of(run.admin), added, "added")):
         if answer and answer.get("memory_id"):
             g.added.append(f"{ADDED_NS}/{answer['memory_id']}")
-    g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
     edged = wait_rising(
         lambda: outside_edges(g), outside_decisions, DECISIONS_STALL_S, stall_from=edges_due
     )
@@ -4206,11 +4437,12 @@ def seed_shadow_rows(
             )
     finally:
         reader.close()
-    calls: list[tuple[str, dict[str, Any]]] = []
+    memories: list[tuple[str, dict[str, Any]]] = []
+    links: list[tuple[str, dict[str, Any]]] = []
     for i, (ns, basis, item) in enumerate(plan):
         _src_ns, src_uri, idx = flat[item]
         key = f"derived/shadow-{i}"
-        calls.append(
+        memories.append(
             (
                 "memory.set",
                 {
@@ -4222,7 +4454,7 @@ def seed_shadow_rows(
                 },
             )
         )
-        calls.append(
+        links.append(
             (
                 "memory.link",
                 {
@@ -4235,7 +4467,10 @@ def seed_shadow_rows(
                 },
             )
         )
-    asyncio.run(write_all(g.run, bot, calls, "derived-shadows"))
+    # The links after the memories they name, as `seed_person` sends them: the open loop
+    # keeps many calls in flight, and a link that reaches the server first is refused.
+    seed_writes(g, bot, memories, "derived-shadows")
+    seed_writes(g, bot, links, "derived-shadow-links")
     return shadow_memories(g, sorted({shadow_of(ns) for ns, _basis, _item in plan}))
 
 
@@ -4364,9 +4599,54 @@ def held_documents(g: Gov, erasure_ids: Sequence[str]) -> set[tuple[str, str]]:
     return {(str(a), str(b)) for a, b in rows}
 
 
+# Every text-shaped column of the loom schema's Postgres tables, a partitioned table read
+# through its parent alone.
+PG_TEXT_COLUMNS_SQL = (
+    "SELECT c.relname, a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' "
+    "AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND a.attnum > 0 "
+    "AND NOT a.attisdropped AND a.atttypid IN ('text'::regtype, 'varchar'::regtype, "
+    "'bpchar'::regtype, 'json'::regtype, 'jsonb'::regtype, 'text[]'::regtype, "
+    "'varchar[]'::regtype) ORDER BY c.relname, a.attnum"
+)
+
+
+def _pg_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def pg_canary_hits(env: dict[str, str], canary: str) -> tuple[dict[str, int], list[str]]:
+    """The rows of each Postgres table holding `canary` in a text-shaped column, and the
+    tables the scan could not read: under the Postgres memory authority, live memory and
+    its journals are stored there, out of the ClickHouse scan's reach."""
+
+    async def scan(pg: Any) -> tuple[dict[str, int], list[str]]:
+        columns: dict[str, list[str]] = {}
+        for table, column in await pg.fetch(PG_TEXT_COLUMNS_SQL):
+            columns.setdefault(str(table), []).append(str(column))
+        hits: dict[str, int] = {}
+        failed: list[str] = []
+        for table, cols in columns.items():
+            holds = " OR ".join(f"strpos(lower({_pg_ident(c)}::text), $1) > 0" for c in cols)
+            try:
+                n = await pg.fetchval(
+                    f"SELECT count(*) FROM loom.{_pg_ident(table)} WHERE {holds}", canary.lower()
+                )
+            except Exception as e:  # noqa: BLE001 — reported as a gap, which fails the run
+                print(f"  scan pg:loom.{table} failed: {str(e)[:120]}", file=sys.stderr)
+                failed.append(f"pg:loom.{table} (scan failed)")
+                continue
+            if n:
+                hits[f"pg:loom.{table}"] = int(n)
+        return hits, failed
+
+    return _pg_run(env, scan)
+
+
 def canary_residue(g: Gov, canary: str, erasure_ids: Sequence[str]) -> dict[str, Any]:
     """The independent scan: every census table without FINAL, documents held by the
-    erasure skipped and counted held."""
+    erasure skipped and counted held, and under the Postgres memory authority every
+    Postgres table too."""
     kw = ch_kwargs(g.run.env)
     scheme = "https" if kw["port"] in (443, 8443) else "http"
     report = erasure_compliance.scan(
@@ -4374,11 +4654,12 @@ def canary_residue(g: Gov, canary: str, erasure_ids: Sequence[str]) -> dict[str,
     )
     other = sum(h.rows for h in report.unexpected if h.table not in DOC_TABLES)
     residue, held = split_residue(doc_canary_hits(g, canary), held_documents(g, erasure_ids))
+    pg_hits, pg_gaps = pg_canary_hits(g.run.env, canary) if g.authority == "postgres" else ({}, [])
     return {
-        "residue": other + residue,
+        "residue": other + residue + sum(pg_hits.values()),
         "held": held,
-        "tables": sorted({h.table for h in report.unexpected}),
-        "census_gaps": report.census_gaps,
+        "tables": sorted({h.table for h in report.unexpected} | set(pg_hits)),
+        "census_gaps": [*report.census_gaps, *pg_gaps],
     }
 
 
@@ -4527,10 +4808,9 @@ def reingest(g: Gov, changes: Sequence[tuple[str, str, dict[str, Any]]], step: s
 
 def changes_before_confirm(g: Gov) -> dict[str, str]:
     """Items revised by other authors outside the person's passages, quoting rows revised
-    outside the quote and cleared of it, and previewed messages removed; the receipt
-    status each removed message must read."""
+    outside the quote and cleared of it, and previewed messages removed from their
+    threads (`remove_messages`); the receipt status each removed message must read."""
     shared = [s.split("/", 1) for s in sorted(g.shared)]
-    removed = {(ns, uri) for ns, uri, _m in g.removed}
     revised = [
         (
             ns,
@@ -4545,7 +4825,6 @@ def changes_before_confirm(g: Gov) -> dict[str, str]:
             ),
         )
         for ns, uri in shared
-        if (ns, uri) not in removed
     ][:REVISED_ITEMS]
     reingest(g, revised, "revise-items")
     calls = []
@@ -4570,36 +4849,65 @@ def changes_before_confirm(g: Gov) -> dict[str, str]:
         )
     asyncio.run(write_all(g.run, token_of(g.run.admin), calls, "revise-derived"))
     g.cleared = g.cleared[REVISED_DERIVED_OUTSIDE:]
+    return remove_messages(g)
+
+
+def remove_messages(g: Gov) -> dict[str, str]:
+    """Each removed message's thread stored again without it, as a sync stores a thread
+    whose message was deleted upstream, then the receipt status it must read, by
+    `<namespace>/<address>`: `erased` while a stored version holds a run of its words,
+    else `already_removed` (`removed_status`). The versions are read as the erasure reads
+    the copies below a head (`stored_texts`). A thread whose head still holds the person
+    once the re-ingests settle is a miss, and no status is expected of it: the erasure
+    rewrites it as any other item."""
     dropped = [
-        (
-            ns,
-            uri,
-            transcript(
-                int(uri.rsplit("-", 1)[1]),
-                "item",
-                (PERSON_NAME, PERSON_EMAIL),
-                g.canary,
-                shared=True,
-                drop_b=True,
-            ),
-        )
+        (ns, uri, thread(int(uri.rsplit("-", 1)[1]), g.canary, person=False))
         for ns, uri, _m in g.removed
     ]
     reingest(g, dropped, "remove-messages")
-    expected: dict[str, str] = {}
-    for ns, uri, message in g.removed:
-        versions = [
+    uris = [uri for _ns, uri, _m in g.removed]
+
+    def left() -> set[str]:
+        return {
             str(r[0])
             for r in g.sql(
-                "SELECT content FROM loom.documents "
-                "WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND source_uri = {uri:String}",
-                {"org": ds.ORG, "ns": ns, "uri": uri},
-                step="removed-scan",
+                "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
+                "AND positionCaseInsensitive(content, {tok:String}) = 0",
+                {"org": ds.ORG, "ns": PERSON_MAIN_NS, "uris": uris, "tok": g.canary},
+                step="remove-messages",
             )
-        ]
-        expected[f"{ns}/{uri}"] = removed_status(message, versions)
-    return expected
+        }
+
+    wait_rising(lambda: len(left()), len(uris), INGEST_STALL_S)
+    gone = left()
+    if held := len(uris) - len(gone):
+        g.leg.miss(f"remove-messages: {held} threads still hold the person's message")
+    texts = stored_texts(g, PERSON_MAIN_NS, sorted(gone))
+    return {
+        f"{ns}/{uri}": removed_status(message, texts[uri])
+        for ns, uri, message in g.removed
+        if uri in gone
+    }
+
+
+def stored_texts(g: Gov, ns: str, uris: Sequence[str]) -> dict[str, list[str]]:
+    """The text of every stored version of each address of `uris` in `ns`, unmerged:
+    its `loom.documents` rows and its chunks, the copies the erasure reads below a head.
+    The chunks of a document of its class (`asserted`) leave only with an erasure: no
+    merge folds them, and the retired-version purge takes `imported` documents' alone,
+    so what they hold stays until the confirmation, whichever document rows a merge
+    folds before it."""
+    out: dict[str, list[str]] = {u: [] for u in uris}
+    for table in ("documents", "chunks"):
+        for uri, content in g.sql(
+            f"SELECT source_uri, content FROM loom.{table} WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+            {"org": ds.ORG, "ns": ns, "uris": list(uris)},
+            step="removed-scan",
+        ):
+            out[str(uri)].append(str(content))
+    return out
 
 
 def speaker_exports(g: Gov, saved: Sequence[Path]) -> list[dict[str, Any]]:
@@ -4653,7 +4961,8 @@ class JsonStream:
     def _more(self) -> bool:
         """The next block after what is left unread; False at the end of the file."""
         block = self.f.read(EXPORT_BLOCK)
-        self.text, self.at = self.text[self.at :] + block, 0
+        if block:
+            self.text, self.at = self.text[self.at :] + block, 0
         return bool(block)
 
     def peek(self) -> str:
@@ -4672,8 +4981,9 @@ class JsonStream:
         self.at += 1
 
     def value(self) -> Any:
-        """The next value, read on while it runs to the end of the block: a value cut
-        there does not decode (a row) or decodes short (a number)."""
+        """The next value, taken once a delimiter or the end of the file follows it: a
+        value cut at the end of a block does not decode (a row) or decodes short (`12` of
+        a number cut after `12.`), and is read again with the next block."""
         self.peek()
         while True:
             try:
@@ -4682,7 +4992,15 @@ class JsonStream:
                 if not self._more():
                     raise
                 continue
-            if end < len(self.text) or not self._more():
+            follows = end
+            while follows < len(self.text) and self.text[follows] in " \t\n\r":
+                follows += 1
+            if follows < len(self.text) and self.text[follows] in ",]}:":
+                self.at = end
+                return value
+            if not self._more():
+                if follows < len(self.text):
+                    raise ValueError(f"export file: {self.text[follows]!r} follows a value")
                 self.at = end
                 return value
 
@@ -4745,6 +5063,7 @@ def confirm_previews(g: Gov, saved: Sequence[Path], expected: Mapping[str, str])
         receipts.append(final)
     total = {
         "already_removed": sum(int(r.get("already_removed") or 0) for r in receipts),
+        "copies_purged": sum(int(r.get("copies_purged") or 0) for r in receipts),
         "documents_rewritten": sum(int(r.get("documents_rewritten") or 0) for r in receipts),
         "derived_erased": dict(
             sum((Counter(r.get("derived_erased") or {}) for r in receipts), Counter())

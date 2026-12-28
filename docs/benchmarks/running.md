@@ -2088,6 +2088,12 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
     --spend-cap-usd <cap> --admission
 ```
 
+This run measures every leg but the failover, labelled and governance legs, so it admits
+no class. A run that admits its class passes `--leg all`, which adds those three with
+their flags ([below](#class-run-failover-labelled-and-governance-legs)), and names with
+`--other-authority-report` the report of a run of the same class against a deployment of
+the other memory authority.
+
 Point it at a ClickHouse the run may load, and at a server from source that reads that
 ClickHouse, with auth on, the corpus's embedding model and background workers on
 (`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: a leg that sets a
@@ -2099,7 +2105,7 @@ documents scope it loaded through the server, and refuses a server that returns 
 clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
 `--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
 its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
-leg, and may be repeated; the legs `thresholds`, `metadata-filter`, `concurrency`,
+leg, and may be repeated, or every leg with `--leg all`; the legs `thresholds`, `metadata-filter`, `concurrency`,
 `scoped`, `stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the
 load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
 scope's namespace stays for the next run, so a second run of the same class loads
@@ -2141,9 +2147,10 @@ in its table's definition, so the run reports it and sets nothing for it.
 
 ### Class run: failover, labelled and governance legs
 
-The class run runs three more legs only when `--leg` names them, after every other leg
-and in this order. Each runs beside the load mix and puts one row under `legs.<leg>.leg`
-of the class report, and a run without all three admits no class. A leg's verdict is:
+The class run runs three more legs only when `--leg` names them or `--leg all` is given,
+after every other leg and in this order. Each runs beside the load mix and puts one row
+under `legs.<leg>.leg` of the class report, and a run without all three admits no class.
+A leg's verdict is:
 
 - `withheld` when a precondition refuses it, the server lacks an op or field it needs, a
   setting it moves changed during the run, or a mix window reached the spend cap, which
@@ -2217,7 +2224,9 @@ both actions.
 - `authority` is the memory authority the deployment runs. The leg is withheld when the
   file names another authority than the one the first server's `/v1/health` reports. A
   class is admitted on both memory authorities, so run the leg once against a deployment
-  of each.
+  of each, and pass the first run's report to the second with
+  `--other-authority-report`: the second run admits the class only when that report
+  holds a passing failover row of the same class on the other authority.
 - The file names at least two servers, and one outside each zone the leg stops: the first
   replica's and, on three zones, the second replica's.
 - `http` is a replica's own URL, so a read that must see what that replica holds goes to
@@ -2267,17 +2276,18 @@ deployment would not show.
 #### Labelled leg
 
 `labelled` writes the bench org's derived shadows straight into ClickHouse: copies of
-each target's own rows at 10% and then 50% of target and shadow, and their label sets
-where the server reads them (Postgres under its memory authority, which `/v1/health`
+each target's own rows at 10% and then 50% of target and shadow, each chunk with its
+vector and its copy row and each copied document with its document row, as the server
+stores a shadow's rows, and their label sets where the server reads them (Postgres under its memory authority, which `/v1/health`
 names). A target is any document namespace of the bench org but a mirror, a code store, a
 shadow or the org layer `_org`, which no call may name, and a name starting `lab-` or
 `col-`, as the label inputs and the collections the legs create are. The leg needs the
 label sets table, free disk for 1.2 times the corpus, `knowledge.vector_search_report`
 and the grant preview fields.
 
-- Before the first phase it deletes the rows an earlier run copied into those shadows,
-  then in one statement every posting in those shadows but the postings of the rows still
-  there, so each phase holds the share it names.
+- Before the first phase it deletes the chunks, copy rows and document rows an earlier
+  run copied into those shadows, then in one statement every posting in those shadows
+  but the postings of the rows still there, so each phase holds the share it names.
 - It reads each copy back. A shadow that holds other than the rows a phase copies
   withholds that phase, naming the share it found, and one short of or past the revoke
   copy withholds that part.
@@ -2344,9 +2354,13 @@ with `decision.record` under the decision extractor's identity.
   the caller holds (registering them made it their admin), so its org-wide view leaves
   them out. The receipts must count the derived rows in `derived_outside_scope` and the
   decisions with an edge in `decisions_outside_scope`.
+- After the previews, it uploads again 100 threads without the person's message, as a
+  sync stores a thread its upstream removed the message from, and waits until every
+  thread's head holds no message of the person. The receipts must count each such
+  thread whose older version still held the message in `copies_purged`.
 
 It spends on top of the load mix's `assistant.ask` answers. Seeding the person uploads
-13,020 meetings and makes about 40,000 embedded derived-row writes (the extractor's
+13,120 meetings and makes about 40,000 embedded derived-row writes (the extractor's
 decisions among them) and 20,000 links: about 8 million embedding tokens at about 200
 tokens a row, besides the extractor's model calls over the seeded meetings. The report
 holds the spend against `--spend-cap-usd`, read before and after each mix window of

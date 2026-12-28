@@ -3206,12 +3206,16 @@ statement or a merge is logged on the replica that ran it; without a cluster the
 ClickHouse knows, they read the connected one alone.
 
 **Admission.** After the legs, the report's `admission` lists every row's verdict, the
-rows that do not count, the legs that did not run and the settings a sweep could not set
-back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
-corpus, the failover, labelled and governance legs included, every row that counts
-passed and no setting was left moved, which fails the run whatever its rows say. The
-failover leg proves the memory authority of the deployment it runs against, so a class
-is admitted by two runs, one against a deployment of each authority. A row that does not
+rows that do not count, the legs that did not run, the settings a sweep could not set
+back (`unrestored`), the memory authorities a passing failover row proved and where
+(`authorities`) and those still needed (`needs`). `admits_class` is true only when every
+leg ran on an admitting corpus, the failover, labelled and governance legs included,
+every row that counts passed, a failover row passed on each memory authority and no
+setting was left moved, which fails the run whatever its rows say. The failover leg
+proves the memory authority of the deployment it runs against, so a class is admitted by
+two runs, one against a deployment of each authority: the second names the first's
+report with `--other-authority-report`, and admits the class when that report holds a
+passing failover row of the same class on the other authority. A row that does not
 count carries `applies: false`: `ivf-vs-scan`'s row at `10m`, where it does not run, its
 arms at `100m` that are reported with no bar, and the `copy` row of a build with nothing
 to upgrade. Such a row leaves the run's exit status alone too. Any other withheld row
