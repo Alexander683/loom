@@ -454,6 +454,19 @@ def _instance_access(node: ast.AST, receivers: set[ast.AST]) -> tuple[str, str] 
     match node:
         case ast.Call(
             ast.Attribute(
+                ast.Call(ast.Name("super"), args, []),
+                "__setattr__" | "__delattr__" | "__getattribute__",
+            ),
+            [key, *_],
+            _,
+        ):
+            if not args:
+                return _instance_field("self", key)
+            if len(args) == 2 and isinstance(args[1], ast.Name):
+                receivers.add(args[1])
+                return _instance_field(args[1].id, key)
+        case ast.Call(
+            ast.Attribute(
                 ast.Name(name), "__setattr__" | "__delattr__" | "__getattribute__" as action
             ) as setter,
             [key, *tail],
@@ -848,6 +861,26 @@ def _consumer(
     return None
 
 
+def _aliases(value: ast.expr) -> Iterator[str]:
+    """Track possible owners even in nested expressions and type casts."""
+    pending = [value]
+    while pending:
+        expr = pending.pop()
+        match expr:
+            case ast.Name(name):
+                yield name
+            case ast.Tuple(items) | ast.List(items) | ast.Set(items):
+                pending.extend(items)
+            case ast.BoolOp(_, values) | ast.Dict(_, values):
+                pending.extend(values)
+            case ast.IfExp(_, yes, no):
+                pending.extend((yes, no))
+            case ast.Call(ast.Name("cast") | ast.Attribute(_, "cast"), [_, source], _):
+                pending.append(source)
+            case ast.Call(ast.Name("super"), [], []):
+                yield "self"
+
+
 def _replace(
     fn: ast.FunctionDef,
     helper: ast.FunctionDef,
@@ -933,19 +966,9 @@ def _replace(
             if _name(node) == registry:
                 return None
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
-                pending = [node.value]
-                while pending:
-                    expr = pending.pop()
-                    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
-                        pending.extend(expr.elts)
-                    elif isinstance(expr, (ast.BoolOp, ast.Dict)):
-                        pending.extend(expr.values)
-                    elif isinstance(expr, ast.IfExp):
-                        pending.extend((expr.body, expr.orelse))
-                    elif isinstance(expr, ast.Name):
-                        if origin and expr.id == origin[0]:
-                            return None
-                        aliases.add(expr.id)
+                aliases.update(_aliases(node.value))
+                if origin and origin[0] in aliases:
+                    return None
             if changed := _instance_access(node, receivers):
                 if origin and (changed == origin or changed == (origin[0], "")):
                     return None

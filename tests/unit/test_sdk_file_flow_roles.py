@@ -462,6 +462,8 @@ def test_a_missing_or_ambiguous_input_cannot_supply_one_field(report: str) -> No
     [
         "owner = self\n        owner.callbacks.clear()",
         "owner = self or other\n        owner.callbacks.clear()",
+        "owner = typing.cast(Service, self)\n        owner.callbacks.clear()",
+        "owner = cast(Service, self)\n        owner.callbacks.clear()",
         "owner = self if ready else other\n        owner.callbacks.clear()",
         "owner, = (self,)\n        owner.callbacks.clear()",
         "owner = self\n        owner.callbacks = {}",
@@ -532,6 +534,9 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "owner = self or alternate; owner.headers.clear()",
         "discard(self.headers)",
         "setattr(self, 'headers', {})",
+        "super().__setattr__('headers', {})",
+        "super().__getattribute__('headers').clear()",
+        "super(Sender, self).__delattr__('headers')",
         "setattr(self, name, {})",
         "object.__setattr__(self, 'headers', {})",
         "self.__setattr__('headers', {})",
@@ -553,6 +558,8 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "self.tags = [self.id]",
         "self.version = self.headers['version']",
         "setattr(self, 'other', {})",
+        "super().__setattr__('other', {})",
+        "super(Sender, self).__setattr__('other', {})",
         "object.__setattr__(self, 'other', {})",
         "self.__setattr__('other', {})",
         "self.__dict__['other'] = {}",
@@ -792,6 +799,20 @@ def test_a_registry_must_come_from_the_original_field(owner: str, update: str) -
             .replace(
                 "parcel = run_checks",
                 f"{write}\n        callbacks = {owner}.callbacks\n        parcel = run_checks",
+            )
+        )
+        _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
+
+
+@pytest.mark.parametrize("parent", ["super()", "super(Sender, self)"])
+def test_an_inherited_setter_can_replace_the_registry(parent: str) -> None:
+    for name, want in [("callbacks", ()), ("other", _ORDER)]:
+        dest = (
+            _HOOK[_DEST]
+            .replace("self, callbacks, parcel", "self, parcel")
+            .replace(
+                "parcel = run_checks",
+                f"{parent}.__setattr__('{name}', {{}})\n        callbacks = self.callbacks\n        parcel = run_checks",
             )
         )
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
