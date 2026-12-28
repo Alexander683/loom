@@ -126,6 +126,14 @@ def test_explicit_owners_can_share_a_file() -> None:
         _REQUEST.replace("Basket", "Basket proxy"),
         _REQUEST.replace("the part of", "the caller of"),
         _REQUEST.replace("rejects", "never rejects"),
+        _REQUEST.replace("negative", "non-negative"),
+        _REQUEST.replace("negative", "nonnegative"),
+        _REQUEST.replace("negative", "non positive"),
+        _REQUEST.replace("negative", "nonempty"),
+        _REQUEST.replace("negative", "positive or negative"),
+        _REQUEST.replace("negative", "nearly negative"),
+        _REQUEST.replace("negative", "not strictly negative"),
+        _REQUEST.replace("negative", "negative or zero"),
         _REQUEST.replace("rejects", "rejects or records"),
         _REQUEST.replace("separates", "separates and signs"),
         _REQUEST.replace("contents", "contents of Archive"),
@@ -133,6 +141,7 @@ def test_explicit_owners_can_share_a_file() -> None:
         _REQUEST.replace("total", "total without a receipt"),
         _REQUEST.replace("total", "total before deleting rows"),
         _REQUEST.replace("negative invoice total", "invoice"),
+        _REQUEST.replace("negative invoice total", "negative invoice"),
         _REQUEST.replace("negative invoice total", "invoice invoices"),
         _REQUEST.replace("contents", "header"),
         _REQUEST + " Find the third class.",
@@ -289,6 +298,9 @@ def test_a_numeric_example_cannot_supply_a_missing_operand() -> None:
     [
         " along with the method for closing the account",
         " together with the code for issuing a refund",
+        " in tandem with the helper processing a refund",
+        " together with the handler saving a backup",
+        " with a second invoice",
         " in conjunction with another record",
         " in conjunction with a cleanup",
         " paired with a cleanup",
@@ -417,4 +429,50 @@ def test_a_handler_does_not_scan_an_unbounded_assignment_for_each_check() -> Non
 """
     assert not _local(second=second).shortlist(
         _REQUEST.replace("a negative invoice total", "empty quantities"), expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("noun", ["product names", "price codes", "discounted price"])
+def test_emptiness_alone_cannot_supply_a_second_name(noun: str) -> None:
+    query = _REQUEST.replace("a negative invoice total", "empty " + noun)
+    second = _SECOND.replace("invoice.total < 0", "'' in product.prices")
+    assert not _local(second=second).shortlist(query, expected_commit=_COMMIT)
+    positive = _REQUEST.replace("a negative invoice total", "empty product prices")
+    assert _local(second=second).shortlist(positive, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("problem", ["method", "class", "span", "nested", "duplicate"])
+def test_missing_direct_methods_prevent_reads(index: int, problem: str) -> None:
+    rows = _listing(dict(zip(_PAIR, (_FIRST, _SECOND), strict=True)))
+    decls = rows[index]["declarations"]
+    if problem == "method":
+        decls.pop()
+    elif problem == "class":
+        decls[0]["qualified_name"] = "other::" + decls[0]["name"]
+    elif problem == "span":
+        decls[1]["start_line"] = decls[0]["start_line"]
+    elif problem == "nested":
+        decls[1]["qualified_name"] = decls[0]["qualified_name"] + "::helper::" + decls[1]["name"]
+    else:
+        decls.append(decls[1].copy())
+    catalog = _catalog(rows)
+    reader = Mock(side_effect=AssertionError)
+    local = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not catalog.source_paths_for(_REQUEST, expected_commit=_COMMIT)
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+def test_split_components_need_a_split_operation() -> None:
+    query = _REQUEST.replace(
+        "a negative invoice total", "an empty row component in a value like 3..4"
+    )
+    body = _SECOND.replace("invoice.total < 0", "'' in row.split('.')")
+    assert _local(second=body).shortlist(query, expected_commit=_COMMIT) == _PAIR
+    wrong = body.replace("split", "split_name")
+    assert not _local(second=wrong).shortlist(query, expected_commit=_COMMIT)
+    assert not _local(second=body).shortlist(
+        query.replace("row component", "index component"), expected_commit=_COMMIT
     )

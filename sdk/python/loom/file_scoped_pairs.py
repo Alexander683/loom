@@ -12,21 +12,22 @@ from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locati
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
 _OPEN = re.compile(r"^(?i:(?:find|show|locate|identify|point) (?:me )?(?:to )?(?:both )?)")
 _STEP = re.compile(
     r"(?i:(?:the|which|what) (?:part|code|method|branch) (?:of|in|inside|within) )"
-    r"([A-Z][a-zA-Z]+) (?:that |which )?([a-z]+s) ([a-z]+(?:[ -][a-z]+)*)"
-    r"(?: like -?\d+(?:\.+\d+)*)?"
+    r"([A-Z][a-zA-Z]+) (?:that |which )?([a-z]+s) ([a-z]+(?:[ -][a-z]+)*?)"
+    r"(?:(?: in (?:a|the) value)? like -?\d+(?:\.+\d+)*)?"
 )
 _OTHER = re.compile(
     r"\b(?:not|no|never|cannot|without|instead|except|excluding|unless|neither|nor|or|only|"
     r"also|else|another|caller|callee|reference|definition|trace|follow|plus|alongside|"
     r"where|who|why|which|what|how|then|rather|but|whose|that|it|they|as|if|"
-    r"(?:along|together|in conjunction|[a-z]+ed) with|in addition|as well|followed|besides|"
+    r"(?:along|together|[a-z]+ed) with|in|as well|followed|besides|"
+    r"non(?:negative|positive|empty)?|nearly|almost|helpers?|handlers?|callbacks?|routines?|"
     r"while|when|after|by|against|via|to|since|because|once|including|for|"
     r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
     r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
@@ -41,13 +42,45 @@ class _Location(NamedTuple):
     operands: tuple[_Words, _Words] | None
 
 
+def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
+    rows = catalog._owners.get(name, ())
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if (
+        row.kind != "class"
+        or not row.path.endswith(".py")
+        or not 0 < row.start < row.end
+        or row.qualified != row.path[:-3].replace("/", ".") + "::" + name
+    ):
+        return None
+    return row
+
+
+def _method(cls: _Declaration, label: str, rows: tuple[_Declaration, ...]) -> _Declaration | None:
+    if len(rows) > 128:
+        return None
+    target = cls.qualified + "::" + label
+    methods = [d for d in rows if d.qualified == target]
+    if len(methods) != 1:
+        return None
+    row = methods[0]
+    if (
+        row.path != cls.path
+        or row.kind not in ("method", "function")
+        or not cls.start < row.start <= row.end <= cls.end
+    ):
+        return None
+    return row
+
+
 def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     part = _STEP.fullmatch(step)
     if not part or _OTHER.search(part[3]):
         return None
     name, verb, rest = part.groups()
-    owners = catalog._owners.get(name, ())
-    if len(owners) != 1 or owners[0].kind != "class":
+    cls = _class(catalog, name)
+    if not cls:
         return None
     # An ordering modifier may refer back to an operand of this action.
     # It cannot introduce a different object or provide a missing term.
@@ -61,15 +94,22 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     if not operation or len(words) < 2:
         return None
     operands = None
+    if operation in terms("reject raise"):
+        signs = words.intersection(terms("negative positive"))
+        if " with " in body or len(signs) > 1 or (signs and len(words - signs) < 2):
+            return None
     if operation in terms("separate split unpack"):
         parts = body.split(" from ")
-        if len(parts) != 2:
+        if len(parts) != 2 or " with " in body:
             return None
         a, b = (words.intersection(terms(piece)) for piece in parts)
         if not a - b or not b - a:
             return None
         operands = (a - b, b - a)
-    return _Location(name, owners[0].path, operation, words, operands)
+    # The syntax pass can only confirm indexed direct methods.
+    if not any(_method(cls, label, rows) for label, rows in catalog._owners.items()):
+        return None
+    return _Location(name, cls.path, operation, words, operands)
 
 
 def request(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Location, _Location] | None:
@@ -121,29 +161,16 @@ def owner(catalog: FileCatalog, fn: Node, label: str, path: str) -> str:
     if not name or not name.text:
         return ""
     subject = name.text.decode()
-    rows = catalog._owners.get(subject, ())
-    if len(rows) != 1:
-        return ""
-    row = rows[0]
+    row = _class(catalog, subject)
     if (
-        row.kind != "class"
+        not row
         or row.path != path
         or row.start != cls.start_point.row + 1
         or row.end != cls.end_point.row + 1
-        or row.qualified != path[:-3].replace("/", ".") + "::" + subject
     ):
         return ""
-    methods = catalog._owners.get(label, ())
-    if len(methods) > 128:
-        return ""
-    targets = [d for d in methods if d.qualified == row.qualified + "::" + label]
-    if (
-        len(targets) != 1
-        or targets[0].path != path
-        or targets[0].kind not in ("method", "function")
-    ):
-        return ""
-    if targets[0].start != fn.start_point.row + 1 or targets[0].end != fn.end_point.row + 1:
+    method = _method(row, label, catalog._owners.get(label, ()))
+    if not method or method.start != fn.start_point.row + 1 or method.end != fn.end_point.row + 1:
         return ""
     return subject
 
@@ -214,6 +241,12 @@ def _protected_target(guard: Node, call: Node) -> str:
     return ""
 
 
+def _split_call(node: Node) -> bool:
+    method = node.child_by_field_name("function")
+    name = method.child_by_field_name("attribute") if method else None
+    return node.type == "call" and name is not None and name.text in (b"split", b"rsplit")
+
+
 def rejection(node: Node, words: Callable[[str], _Words]) -> Rejection | None:
     """Keep the operands of the condition that leads to this raise."""
     block = node.parent
@@ -240,6 +273,9 @@ def rejection(node: Node, words: Callable[[str], _Words]) -> Rejection | None:
             modifiers = words("negative" if op.type == "<" else "positive")
         if op.type == "in" and left.text in (b'""', b"''"):
             modifiers = words("empty")
+            # String splitting produces components even if the result is unnamed.
+            if _split_call(right):
+                modifiers |= words("component")
             if name := _protected_target(guard, right):
                 found.update(words(name))
     pending = [test]
@@ -292,13 +328,14 @@ def _supports(action: _Location, other: _Location, method: Method, terms: _Terms
     if action.verb in terms("reject raise"):
         sign = action.words.intersection(terms("positive negative"))
         modifiers = sign | action.words.intersection(terms("empty"))
+        objects = action.words - modifiers
         return any(
             modifiers <= guard.modifiers
-            and len(hits := (action.words & (guard.words | guard.modifiers)) - sign) >= 2
-            and hits - other.words
+            and objects <= guard.words | guard.modifiers
+            and (objects & guard.words) - other.words
             for guard in method.rejections
         )
-    return action.verb in method.verbs and len(words) >= 2 and bool(words - other.words)
+    return action.verb in method.verbs and words == action.words and bool(words - other.words)
 
 
 def paths(
