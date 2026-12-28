@@ -754,9 +754,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # store workspace source's traversal, and a page store source's id pass, from its
     # stored state; null for any other.
     derived |= {"repositories", "traversal", "unshare"}
-    # Counted by the list from the source's held values, and when read from its waits;
-    # never stored.
-    counted = {"held_now", "failed_counts"}
+    # Counted by the list from the source's held values, when read from its waits, and
+    # from its mining rows (the documents queued for its mining budget); never stored.
+    counted = {"held_now", "failed_counts", "mining_queued"}
     # Judged by the list from the stored state, as the org-wide list judges it.
     judged = {"health", "last_success_age_s", "lag_bound_s"}
     # Read from the revocation purge queue; null with no entry.
@@ -2138,7 +2138,10 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"
         assert "actor = {actor:String}" in st.sql
-    assert "LIMIT 200" in ch.statements("FROM loom.documents")[0].sql
+    listing = ch.statements("FROM loom.documents")[0].sql
+    assert "LIMIT 200" in listing
+    # Each document is read with the class it stores, which its inspection names.
+    assert "source_class" in listing
 
 
 def test_a_registry_write_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4735,6 +4738,7 @@ class _Governed:
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 3,
             **over,
         }
@@ -5428,6 +5432,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 
@@ -6147,7 +6152,11 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
-        return SimpleNamespace(backend="local")
+        # A local route that takes media as long as the setting does, so it bounds no
+        # meeting the projection counts.
+        return SimpleNamespace(
+            backend="local", max_media_seconds=settings.knowledge_stt_max_media_seconds
+        )
 
     for k in range(9_000 - 3):
         account_store.add_user(f"s-{k}", f"staff{k}@example.com")

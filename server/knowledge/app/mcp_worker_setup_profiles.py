@@ -5,8 +5,8 @@ routes file provisions for the org and the collection's active approvals of prof
 no longer provisions, which the administrator can then revoke. The cursor is the last
 key shown; a next page exists exactly when either list holds a key past it. Each profile
 shows what its spec is proven to do from the collection's own sources (`worker_spec`).
-When the reports cannot be read, the page lists every profile without a summary and
-`degraded` names `spec_unread`: the summary is advice, and the list is where an
+When the reports cannot be read, the page lists every profile without a summary, and
+the answer's `degraded` names `spec_unread`: the summary is advice, and the list is where an
 administrator finds an approval to revoke."""
 
 from uuid import UUID
@@ -54,7 +54,7 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             try:
                 specs = await spec_summaries(input.org, input.namespace, digests)
             except Exception as e:  # noqa: BLE001 — the profile list must not fail on the advisory spec read
-                degradations.partial(_OP, "spec_unread", type(e).__name__)
+                degradations.partial(_OP, "spec_unread", e)
                 specs = {}
             # The approvals read may outlast a revocation or the source worker runtime
             # stopping: answer only what the caller could still read when it ended.
