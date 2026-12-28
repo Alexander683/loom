@@ -126,9 +126,7 @@ async def _orgs(runner: Runner) -> None:
     org.create, each recording the conversations of every namespace its writers write
     into."""
     url = runner.d.servers["A"].url
-    a = await runner.wl.client.place(url, schedule.ADMIN_ORG)
-    if a.status != 200:
-        raise GateError(f"the first request of {schedule.ADMIN_ORG} answered {a}")
+    await hosted.place_admin(runner.wl, url, schedule.ADMIN_ORG)
     for org in schedule.ORGS:
         a = await runner.wl.client.call(
             url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True

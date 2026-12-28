@@ -956,40 +956,39 @@ class HostedRunner(Runner):
         )
 
 
-# The refusals of a new org that a wait does not clear.
-_OPERATORS_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
+# The 503s to a new org that a wait does not clear.
+_FINAL_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
 
 
 async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
-    """The answer to a request that places an org, sent again while a placement rate refuses
-    it: the cell's 429 or the router's 503. A 503 only an operator clears is final."""
+    """The answer to a request that places an org, sent up to 60 times while it is a 429 or
+    a 503: a placement rate answers either. The codes of `_FINAL_503` are final."""
     for _ in range(60):
         a = await send()
-        if a.status not in (429, 503) or a.code in _OPERATORS_503:
+        if a.status not in (429, 503) or a.code in _FINAL_503:
             break
         await asyncio.sleep(5)
     return a
 
 
-async def create_orgs(wl: Workload, url: str, admin: str) -> None:
-    """The run's admin org, placed by its first request, then its workload orgs:
-    rungs.org_names names them per run, since an org left from an earlier run holds
-    sentinels the oracle would misread. org.create refuses a workload name another request
-    took; an admin org the cell already holds is used as it is. A refusal for the
-    placement rate waits, the router's 503 included. A cell whose org registry is required
-    places no org without a row, so its answer to the admin org stops the run. Each
-    workload org then records the conversations of every namespace its writers write into,
-    as locally."""
+async def place_admin(wl: Workload, url: str, admin: str) -> None:
+    """`admin` placed by a member's request; org.create needs it placed."""
     a = await _placed(lambda: wl.client.place(url, admin))
     if a.status != 200:
         raise GateError(f"the first request of {admin} answered {a}")
+
+
+async def create_orgs(wl: Workload, url: str, admin: str) -> None:
+    """The run's admin org, placed by its first request, then its workload orgs, each
+    recording the conversations of every namespace its writers write into, as locally. The
+    admin org has no registry row, so a cell whose org registry is required refuses it and
+    the run stops here."""
+    await place_admin(wl, url, admin)
     for org in wl.orgs:
         create = functools.partial(
             wl.client.call, url, "org.create", {"name": org}, org=admin, admin=True
         )
         a = await _placed(create)
-        if a.status == 409:
-            raise GateError(f"org {org} exists: this run's org names are taken")
         if a.status != 200:
             raise GateError(f"org.create {org} answered {a}")
     for org in wl.orgs:
