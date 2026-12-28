@@ -194,7 +194,7 @@ def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]])
         return read
 
     async def head_labels(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
-        return {}  # no document of a rolling source
+        return {}
 
     monkeypatch.setattr(pin_reads, "_READS", {kind: _read(kind) for kind in pin_reads._READS})
     monkeypatch.setattr(pin_reads.documents, "head_labels", head_labels)

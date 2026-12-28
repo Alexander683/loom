@@ -28,8 +28,7 @@ NOTICE: Final = (
     "name. Loom stores one copy of each item, readable by you and by each other presenter "
     "whose own account can open it, and mines decisions from it where the source mines. "
     "An item no other presenter can open is stored only where you opt in, readable by you "
-    "only. "
-    "Your credential is used only for this source. Stop presenting at any time in "
+    "only. Your credential is used only for this source. Stop presenting at any time in "
     "Connected accounts."
 )
 
