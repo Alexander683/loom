@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -133,41 +133,13 @@ def _warning(step: Node, access: str, block: Node) -> bool:
     )
 
 
-def filter_owners(root: Node) -> frozenset[str]:
-    # A signature can describe a function but only one declaration can implement it.
-    owners: Counter[str] = Counter()
-    for item in _items(root):
-        if item.type == "export_statement":
-            item = item.child_by_field_name("declaration") or item
-        if item.type == "function_declaration":
-            owners[_child(item, "name")] += 1
+def _uses(roots: list[Node]) -> Iterator[tuple[Node, bool]]:
     # Carry the write context into patterns and parentheses. A module
     # initializer or loop can replace the function or the enumerator.
-    pending = [(root, False)]
+    pending = [(root, False) for root in roots]
     while pending:
         node, writing = pending.pop()
-        if node.type in (
-            "identifier",
-            "shorthand_property_identifier_pattern",
-            "property_identifier",
-            "shorthand_property_identifier",
-        ):
-            name = _text(node)
-            if name in ("eval", "globalThis") or "\\" in name:
-                return frozenset()
-            if name == "Object":
-                # An alias can replace Object.keys without writing through
-                # the original name. Require a direct member read.
-                parent = node.parent
-                if (
-                    writing
-                    or not parent
-                    or parent.type != "member_expression"
-                    or parent.child_by_field_name("object") != node
-                ):
-                    return frozenset()
-            if writing:
-                owners.pop(name, None)
+        yield node, writing
         target = None
         if node.type in (
             "assignment_expression",
@@ -180,6 +152,40 @@ def filter_owners(root: Node) -> frozenset[str]:
         ):
             target = node.child_by_field_name("argument")
         pending.extend((child, writing or child == target) for child in node.named_children)
+
+
+def filter_owners(root: Node) -> frozenset[str]:
+    # A signature can describe a function but only one declaration can implement it.
+    owners: Counter[str] = Counter()
+    for item in _items(root):
+        if item.type == "export_statement":
+            item = item.child_by_field_name("declaration") or item
+        if item.type == "function_declaration":
+            owners[_child(item, "name")] += 1
+    for node, writing in _uses([root]):
+        if node.type in (
+            "identifier",
+            "shorthand_property_identifier_pattern",
+            "property_identifier",
+            "shorthand_property_identifier",
+        ):
+            name = _text(node)
+            if name in ("eval", "Function", "globalThis") or "\\" in name:
+                return frozenset()
+            if name == "Object":
+                # An alias can replace Object.keys without writing through
+                # the original name. Require a direct member read.
+                parent = node.parent
+                if (
+                    writing
+                    or not parent
+                    or parent.type != "member_expression"
+                    or parent.child_by_field_name("object") != node
+                    or _child(parent, "property") != "keys"
+                ):
+                    return frozenset()
+            if writing:
+                owners.pop(name, None)
     if _shadowed(root, {"Object"}):
         return frozenset()
     return frozenset(name for name, count in owners.items() if count == 1)
@@ -220,6 +226,67 @@ def _enumerates(step: Node, obj: str) -> bool:
     )
 
 
+def _iteration(loop: Node, keys: str) -> tuple[str, str] | None:
+    """The first binding reads one key on every iteration."""
+    start = loop.child_by_field_name("initializer")
+    body = _steps(loop)
+    if not start or not body:
+        return None
+    i, zero = _binding(start)
+    key, _ = _binding(body[0])
+    if (
+        not all(x.isidentifier() and len(x) <= 128 for x in (i, keys, key))
+        or len({i, keys, key}) != 3
+        or zero != "0"
+        or _child(start, "kind") != "let"
+        or not re.fullmatch(rf"{i}\s*<\s*{keys}\s*\.\s*length", _child(loop, "condition"))
+        or _compact(loop.child_by_field_name("increment")) != f"{i}++"
+        or not _indexed(body[0].named_children[0].child_by_field_name("value"), keys, i)
+    ):
+        return None
+    return i, key
+
+
+def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
+    """Require the result, its keys, or a returned function iterating those keys."""
+    if tail[0].type == "return_statement":
+        return [_text(s) for s in _items(tail[0])] == [result]
+    if len(tail) < 2 or not _enumerates(tail[0], result) or tail[-1].type != "return_statement":
+        return False
+    filtered, _ = _binding(tail[0])
+    returned = _items(tail[-1])
+    if len(returned) != 1 or filtered in {result, source, keys, "Object"}:
+        return False
+    if len(tail) == 2 and _text(returned[0]) == filtered:
+        return True
+    if returned[0].type != "function_expression" or _shadowed(returned[0], {result, filtered}):
+        return False
+    # Ignore type queries. A later read of the original entries or a
+    # second write into the filtered object invalidates the evidence.
+    for node, writing in _uses(tail[1:]):
+        if node.type in (
+            "identifier",
+            "shorthand_property_identifier",
+            "shorthand_property_identifier_pattern",
+        ):
+            token = _text(node)
+            if token in (keys, source) and (not node.parent or node.parent.type != "type_query"):
+                return False
+            if writing and token in (filtered, result):
+                return False
+    for loop in _steps(returned[0]):
+        if loop.type != "for_statement" or not (pair := _iteration(loop, filtered)):
+            continue
+        body = _steps(loop)
+        if (
+            len(body) > 1
+            and _binding(body[1])[0]
+            and _indexed(body[1].named_children[0].child_by_field_name("value"), result, pair[1])
+        ):
+            return True
+    return False
+
+
 def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) -> bytes | None:
     """Prove that a loop over input keys copies the same guarded entry into a fresh object."""
     if fn.type != "function_declaration" or fn.descendant_count > 16384:
@@ -241,23 +308,12 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
     result, initial = _binding(steps[1])
     if not _enumerates(steps[0], source) or initial != "{}":
         return None
-    loop = steps[2]
-    start = loop.child_by_field_name("initializer")
-    body = _steps(loop)
-    if not start or len(body) not in (2, 3):
+    body = _steps(steps[2])
+    if len(body) not in (2, 3) or not (pair := _iteration(steps[2], keys)):
         return None
-    i, zero = _binding(start)
-    key, _ = _binding(body[0])
+    i, key = pair
     names = {name, source, keys, result, i, key, "Object"}
     if len(names) != 7 or any(not x.isidentifier() or len(x) > 128 for x in names):
-        return None
-    if (
-        zero != "0"
-        or _child(start, "kind") != "let"
-        or not re.fullmatch(rf"{i}\s*<\s*{keys}\s*\.\s*length", _child(loop, "condition"))
-        or _compact(loop.child_by_field_name("increment")) != f"{i}++"
-        or not _indexed(body[0].named_children[0].child_by_field_name("value"), keys, i)
-    ):
         return None
     entry = f"{source}[{key}]"
     block = fn.child_by_field_name("body")
@@ -266,12 +322,7 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
     guard = body[-1]
     if _guard(guard) != f"(typeof {entry}==='function')" or not _copy(guard, source, result, key):
         return None
-    # The output must be returned or enumerated without an intervening change.
-    next_step = steps[3]
-    if not (
-        (next_step.type == "return_statement" and [_text(s) for s in _items(next_step)] == [result])
-        or _enumerates(next_step, result)
-    ):
+    if not _handoff(steps[3:], result, source, keys):
         return None
     parent = fn.parent
     if parent and parent.type == "export_statement":

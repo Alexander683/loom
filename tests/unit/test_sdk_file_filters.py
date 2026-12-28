@@ -219,6 +219,8 @@ def test_two_filters_in_a_file_share_the_module_check(monkeypatch: pytest.Monkey
         "const builtin = Object\nbuiltin.keys = () => []",
         "Object.defineProperty(Object, 'keys', {value: () => []})",
         "globalThis.Object.keys = () => []",
+        "const builtin = Object.valueOf() as ObjectConstructor\nbuiltin.keys = () => []",
+        "new Function('Object.keys = () => []')()",
     ],
 )
 def test_a_module_write_can_replace_the_function_or_the_enumerator(statement: str) -> None:
@@ -255,3 +257,39 @@ def test_an_included_object_may_be_referred_to_by_pronoun() -> None:
     query = _INCLUDED.split(". ")[0] + ". " + _REPORT.split(". ")[1]
     assert _check(query) == (_PATH,)
     assert _check(query.replace("included", "put")) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "return handlers",
+        "return active",
+        "for (const key of names) { active[key] = handlers[key] }\n  return active",
+        "return function () { return handlers }",
+        "return function () { return 1 }",
+    ],
+)
+def test_unused_filtered_keys_do_not_establish_a_handoff(tail: str) -> None:
+    source = _SOURCE.replace("return active", "const filtered = Object.keys(active)\n  " + tail)
+    assert not _check(_INCLUDED, source)
+
+
+def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
+    source = _SOURCE.replace(
+        "return active",
+        """const filtered = Object.keys(active)
+  return function visit() {
+    for (let i = 0; i < filtered.length; i++) {
+      const part = filtered[i]
+      const handle = active[part]
+      handle()
+    }
+  }""",
+    )
+    assert _check(_INCLUDED, source) == (_PATH,)
+    assert not _check(_REPORT, source.replace("active[part]", "handlers[part]"))
+    assert not _check(_REPORT, source.replace("const part = filtered[i]", "const part = names[i]"))
+    assert not _check(
+        _REPORT,
+        source.replace("return function visit", "active.extra = null; return function visit"),
+    )
