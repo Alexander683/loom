@@ -413,6 +413,9 @@ async def test_a_subject_only_hit_cannot_supply_the_first_action(subject: str, a
 @pytest.mark.parametrize(
     "stub",
     [
+        "_ = orders",
+        "unused = orders",
+        "return orders",
         "return NotImplemented",
         "return builtins.NotImplemented",
         "if orders: raise NotImplementedError",
@@ -457,7 +460,10 @@ async def test_an_unbound_subject_and_one_modifier_do_not_confirm_an_action(subj
     assert not await _select(_page(files, (b, c)), query, files)
 
 
-@pytest.mark.parametrize("message", ["Not implemented", "TODO", "not-implemented", "unimplemented"])
+@pytest.mark.parametrize(
+    "message",
+    ["Not implemented", "Not yet implemented", "TODO", "not-implemented", "unimplemented"],
+)
 async def test_a_guarded_typescript_placeholder_is_not_an_implementation(message: str) -> None:
     files = _files("ts")
     a, b, c = files
@@ -530,7 +536,10 @@ async def test_a_modified_generic_subject_does_not_supply_a_verb() -> None:
 @pytest.mark.parametrize(
     "lead", [_REPORT, "The nightly invoice reconciliation fails to store delivery receipts. "]
 )
-async def test_a_report_cannot_turn_a_different_object_into_a_match(damage: str, lead: str) -> None:
+@pytest.mark.parametrize("noun", ["orders", "purchase orders", "pending purchase orders"])
+async def test_a_report_cannot_turn_a_different_object_into_a_match(
+    damage: str, lead: str, noun: str
+) -> None:
     files = _files("py")
     a, b, c = files
     files[c] = (
@@ -542,4 +551,4 @@ async def test_a_report_cannot_turn_a_different_object_into_a_match(damage: str,
         row["body"] = row["body"].splitlines()[0] + "\n"
     if damage == "lexical":
         page["results"][2]["via"] = "lexical"
-    assert not await _select(page, lead + _BOTH, files)
+    assert not await _select(page, lead + _BOTH.replace("orders", noun), files)

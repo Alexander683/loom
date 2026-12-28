@@ -1316,26 +1316,43 @@ def _plain_actions(query: str) -> tuple[str, str] | None:
     return actions[0], actions[1]
 
 
-def _action_words(clause: str, catalog: FileCatalog) -> tuple[bytes, ...]:
+class _ActionEvidence(NamedTuple):
+    words: tuple[bytes, ...] = ()
+    object_name: bytes | None = None
+
+
+def _action_words(clause: str, catalog: FileCatalog) -> _ActionEvidence:
     # The ordinary pair check also handles short or hyphenated actions.
     # Keep a bound name, including a subject like "the Client".
     if not (match := _ACTOR.fullmatch(" ".join(clause.split()))):
-        return ()
+        return _ActionEvidence()
     if match["actor"][0].isupper() and match["actor"] in catalog._owners:
-        return ()
+        return _ActionEvidence()
     # A specific subject such as "finalization" can be evidence itself.
     # Only demand a literal verb from a generic actor.
     if not match["article"] and match["actor"].lower() not in _GENERIC_SUBJECTS:
-        return ()
+        return _ActionEvidence()
     action = match["action"]
     # "The checkout service" can take a generic head noun, too.
     word, _, rest = action.partition(" ")
     if match["article"] and word.lower() in _GENERIC_SUBJECTS and rest:
         action = rest
-    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", action)))
+    words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", action)))
+    # In a simple action the last noun identifies the object even after
+    # multiple modifiers. A following prepositional phrase can name a
+    # condition instead, for example "collect entries across the hierarchy".
+    complex_action = re.search(
+        r"\b(?:across|after|and|as|at|before|between|by|during|for|from|if|in|into|of|"
+        r"on|over|through|to|under|until|when|where|which|while|with)\b",
+        action,
+        re.I,
+    )
+    return _ActionEvidence(words, words[-1] if words and not complex_action else None)
 
 
-_PLACEHOLDER = re.compile(rb"(?:not[ _-]*implemented|unimplemented|\btodo\b|\bfixme\b)", re.I)
+_PLACEHOLDER = re.compile(
+    rb"(?:not[ _-]*(?:yet[ _-]*)?implemented|unimplemented|\btodo\b|\bfixme\b)", re.I
+)
 
 
 def _substantive(node: Node, *, guarded: bool = False) -> bool:
@@ -1358,24 +1375,20 @@ def _substantive(node: Node, *, guarded: bool = False) -> bool:
         value = value.named_child(0) if value.named_child_count == 1 else None
     if not value:
         return False
+    # Local assignments and returning an argument unchanged are common
+    # ways to silence unused-parameter warnings in an unfinished function.
     if node.type == "return_statement" and value.type in (
-        "identifier",
         "attribute",
         "member_expression",
         "subscript",
     ):
-        return value.text not in (b"nil", b"undefined")
-    if value.type not in (
-        "call",
-        "call_expression",
-        "assignment",
-        "assignment_expression",
-        "await",
-        "await_expression",
-    ):
+        return True
+    if value.type in ("await", "await_expression"):
+        value = next((n for n in value.named_children if not n.is_extra), None)
+    if not value or value.type not in ("call", "call_expression"):
         return False
     callee = value.child_by_field_name("function")
-    return not callee or callee.text != b"panic"
+    return bool(callee and callee.text != b"panic")
 
 
 def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
@@ -1912,8 +1925,7 @@ class SourceCatalog:
         # must still contribute evidence of its own, outside the report.
         operation = left
         required = left - right
-        first: tuple[bytes, ...] = ()
-        second: tuple[bytes, ...] = ()
+        first = second = _ActionEvidence()
         if (
             (actions := _stages(query, include_context=False))
             and re.match(r"where\s+", actions[0], re.I)
@@ -1932,8 +1944,9 @@ class SourceCatalog:
             second = _action_words("where " + actions[1].rstrip("?."), catalog=self.catalog)
 
         def supports(
-            doc: _Document, part: set[bytes], distinct: set[bytes], words: tuple[bytes, ...]
+            doc: _Document, part: set[bytes], distinct: set[bytes], evidence: _ActionEvidence
         ) -> bool:
+            words = evidence.words
             hits = part & doc.positions.keys()
             # A generic subject such as "service" adds no evidence. Two
             # objects alone cannot confirm a different verb either.
@@ -1950,7 +1963,7 @@ class SourceCatalog:
                 ):
                     return False
                 hits.intersection_update(words)
-                if len(words) <= 3 and words[-1] in part and words[-1] not in hits:
+                if evidence.object_name in part and evidence.object_name not in hits:
                     return False
             return len(hits) >= 2 and not hits.isdisjoint(distinct)
 
