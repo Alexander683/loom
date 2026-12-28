@@ -225,8 +225,7 @@ class _MethodActions:
         elif node.type == "assignment":
             if pair := file_scoped_pairs.split(node, words):
                 self.splits.append(pair)
-            if moved := file_class_questions.reinserted_keys(node, words):
-                self.reordered.append(moved)
+            self.reordered.extend(file_class_questions.reinserted_keys(node, words))
         elif node.type == "call" and (action := file_scoped_pairs.call(node)):
             verb = words(action)
             self.verbs.update(verb)

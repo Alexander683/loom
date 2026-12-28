@@ -57,17 +57,17 @@ _MOVEMENT = re.compile(
 )
 
 
-def reinserted_keys(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
-    """Keep the key being reinserted, including a key it is ordered against."""
+def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Words, ...]:
+    """Keep the reinserted key separate from the key it is compared against."""
     if node.end_byte - node.start_byte > 512:
-        return frozenset()
+        return ()
     move = re.fullmatch(
         rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*"
         rb"\1\.pop\(\s*\2\s*\)",
         node.text or b"",
     )
     if not move:
-        return frozenset()
+        return ()
     mapping, key = move.groups()
     evidence = words(key.decode())
     # A loop can reinsert keys selected by comparison with a new key.
@@ -94,8 +94,8 @@ def reinserted_keys(node: Node, words: Callable[[str], frozenset[bytes]]) -> fro
         and selection[1] == items.text
         and selection[3] == mapping
     ):
-        evidence |= words(selection[4].decode())
-    return evidence
+        return evidence, words(selection[4].decode())
+    return (evidence,)
 
 
 _Words = frozenset[bytes]

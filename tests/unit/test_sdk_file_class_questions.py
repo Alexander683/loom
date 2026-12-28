@@ -497,12 +497,24 @@ def test_compare_only_keys_selected_from_the_reordered_mapping(
         ("completed entries", True),
     ],
 )
-def test_a_modifier_has_to_qualify_the_key_being_moved(obj: str, valid: bool) -> None:
-    source = """class MoveStack:
+@pytest.mark.parametrize(
+    "source",
+    [
+        """class MoveStack:
+    def move(self, completed_entry, item):
+        self.items[completed_entry] = item
+        keys = [key for key in self.items if len(key) < len(completed_entry)]
+        for pending_refund in keys:
+            self.items[pending_refund] = self.items.pop(pending_refund)
+""",
+        """class MoveStack:
     def move(self, pending_refund, completed_entry):
         self.refunds[pending_refund] = self.refunds.pop(pending_refund)
         self.entries[completed_entry] = self.entries.pop(completed_entry)
-"""
+""",
+    ],
+)
+def test_a_modifier_has_to_qualify_the_key_being_moved(obj: str, valid: bool, source: str) -> None:
     files = {**_FILES, _PAIR[1]: source}
     c = _catalog(_listing(files))
     local = c.with_sources(files, expected_commit=_COMMIT)
