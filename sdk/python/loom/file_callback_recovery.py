@@ -118,7 +118,7 @@ def _reports(branch: Node, imports: set[str], callback: str) -> bool:
         or init.type != "short_var_declaration"
         or _child(init, "right") != "recover()"
         or not (value := _child(init, "left")).isidentifier()
-        or value in ("_", "fmt", "os", "log")
+        or value in ("_", "nil", "fmt", "os", "log")
         or not (condition := branch.child_by_field_name("condition"))
         or _child(condition, "operator") != "!="
         or {_child(condition, "left"), _child(condition, "right")} != {value, "nil"}
@@ -148,7 +148,7 @@ def _protected(fn: Node) -> bool:
     steps = _body(fn)
     if (
         not (param := re.fullmatch(r"\((\w+) func\(\)\)", _child(fn, "parameters")))
-        or param[1] == "_"
+        or param[1] in ("_", "nil", "recover")
         or fn.child_by_field_name("result")
         or len(steps) != 2
         or steps[0].type != "defer_statement"
@@ -195,6 +195,8 @@ def _verified(link: Link, decls: Mapping[str, _Decl]) -> bool:
         or not (steps := _body(caller.node))
         or _text(steps[0]) != name + "()"
         or _rebound(caller.node, name)
+        # The loop can run a second time through a local function value.
+        or any(_text(n) == name for step in steps[1:] for n in _nodes(step, "identifier"))
         or any(
             _child(call, "function") in decls
             for step in steps[1:]

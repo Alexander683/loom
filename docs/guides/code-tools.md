@@ -438,11 +438,11 @@ configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
 
 A Go question such as “Where does the worker catch and report shutdown
-callback panics?” can identify the file that protects each callback. With
-`include_links=True`, the source catalog checks that the receiver's exit
-or shutdown method calls a loop in another file. Each iteration must pass
-its callback to a helper that defers recovery, invokes that callback and
-prints or logs the recovered value.
+callback panics?” can identify the file that protects each callback.
+With `include_links=True` and the Python SDK's `scip` extra, the catalog checks
+that the receiver's exit or shutdown method calls a loop in another file.
+Each iteration must pass its callback to a helper that defers recovery,
+invokes that callback and prints or logs the recovered value.
 
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”
