@@ -66,7 +66,7 @@ class _Branch(NamedTuple):
     conditions: tuple[_Words, ...]
     compounds: tuple[_Words, ...]
     method: _Declaration | None
-    tested: _Words
+    tested: tuple[tuple[_Words, _Words], ...]
 
 
 class _Snapshot(NamedTuple):
@@ -239,7 +239,6 @@ class _MethodActions:
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
         self.reordered: list[file_scoped_pairs.MappingKey] = []
         self.condition_operands: list[_Words] = []
-        self.tested: set[bytes] = set()
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
         if (
@@ -248,7 +247,6 @@ class _MethodActions:
             and (not node.parent or node.parent.type != "attribute")
         ):
             self.condition_operands.append(file_class_questions.operand(node, words))
-            self.tested.update(file_preview_owners.tested_field(node, words))
         if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
             self.rejections.append(check)
         elif node.type == "assignment":
@@ -382,7 +380,12 @@ def _branch(
         operation = words("equality")
         identifiers.update(operation | words("compare"))
         compounds.add(words(owner) | operation)
-    tested = frozenset(actions.tested) if actions else frozenset()
+    # Keep the observed input and the tested field on the same branch.
+    tested = tuple(
+        (predicates[i], fields)
+        for i, guard in enumerate(guards)
+        if len(predicates[i]) >= 2 and (fields := file_preview_owners.tested_fields(guard, words))
+    )
     return _Branch(
         path, operation, frozenset(identifiers), checks, tuple(compounds), method, tested
     )
@@ -527,7 +530,15 @@ def _supports(site: Branch, request: Behavior) -> bool:
 def behavior_paths(query: str, request: Behavior, sites: tuple[Branch, ...]) -> tuple[str, ...]:
     matched = [site for site in sites if _supports(site, request)]
     if request.method and not any(
-        isinstance(site, _Branch) and site.method is request.method and request.field <= site.tested
+        isinstance(site, _Branch)
+        and site.method is request.method
+        and (
+            not request.field
+            or any(
+                request.field <= fields and (request.report - request.ask) & test
+                for test, fields in site.tested
+            )
+        )
         for site in matched
     ):
         return ()

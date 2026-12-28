@@ -241,26 +241,27 @@ def comparing_runs(query: str) -> bool:
     # Keep the activity separate from what the user saw. A tag or
     # checkout can also describe a product feature or an input.
     activity = re.split(rf" (?:and|but|then) (?:I |we )?{_SAW} ", rest)[0]
-    # A modifier belongs to the following noun. A different payment
-    # card in a checkout flow does not imply a different checkout.
-    revisions = [
-        r
-        for r in _REVISION.finditer(activity)
-        if not re.match(r" (?:flow|page|screen|form|button|field|process)s?\b", activity[r.end() :])
-    ]
-    if revisions and (
-        len(revisions) > 1
-        or verb in ("switched", "compared")
-        or any(
-            re.search(
-                r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
-                r"previous|latest|alternate|separate|multiple|main|stable) $",
-                activity[: r.start()],
-                re.I,
-            )
-            for r in revisions
-        )
-    ):
+    # Only count revision phrases. A checkout flow and a shipping
+    # tag can be unrelated inputs. Keep qualifiers next to their noun.
+    revisions = []
+    for marker in _REVISION.finditer(activity):
+        before, after = activity[: marker.start()], activity[marker.end() :]
+        if re.match(r" (?:flow|page|screen|form|button|field|process)s?\b", after):
+            continue
+        if marker[0].lower() in {"tag", "tags"} and re.search(
+            r"\b(?:[a-z]+ing|html|xml|price|name) $", before, re.I
+        ):
+            continue
+        if verb in ("switched", "compared") or re.search(
+            r"\b(?:two|both|several|other|another|different|older|newer|earlier|"
+            r"previous|latest|alternate|separate|multiple|main|stable|old|new) "
+            r"(?:(?:and )?(?!(?:in|on|for|with|to|by|or|and|at) )[a-z-]+ )?$",
+            before,
+            re.I,
+        ):
+            return True
+        revisions.append(marker)
+    if len(revisions) > 1:
         return True
     if verb == "compared" and re.search(r"\b(?:with|to|and)\b", activity):
         return True
@@ -555,18 +556,36 @@ def reported_field(
     return frozenset()
 
 
-def tested_field(node: Node, words: Callable[[str], _Words]) -> _Words:
-    """The end of a value in a condition can identify the field being tested."""
-    parent = node.parent
-    if not parent or parent.type not in (
-        "if_statement",
-        "boolean_operator",
-        "not_operator",
-        "comparison_operator",
-        "parenthesized_expression",
-    ):
+def tested_fields(guard: Node, words: Callable[[str], _Words]) -> _Words:
+    """A branch must test and return the field. A separate log statement
+    or a value passed to a predicate cannot establish this decision.
+    """
+    condition = guard.child_by_field_name("condition")
+    block = guard.child_by_field_name("consequence")
+    if not condition or not block:
         return frozenset()
-    return _leaf(node, words)
+    steps = [statement for statement in block.named_children if statement.type != "comment"]
+    if len(steps) != 1 or steps[0].type != "return_statement":
+        return frozenset()
+    if steps[0].named_child_count != 1:
+        return frozenset()
+    field = _leaf(steps[0].named_child(0), words)
+    if not field:
+        return frozenset()
+    found: set[bytes] = set()
+    pending = [condition]
+    while pending:
+        node = pending.pop()
+        if node.type in {
+            "boolean_operator",
+            "not_operator",
+            "comparison_operator",
+            "parenthesized_expression",
+        }:
+            pending.extend(node.named_children)
+        elif node.type in {"attribute", "identifier"}:
+            found.update(_leaf(node, words))
+    return field.intersection(found)
 
 
 def observed_methods(

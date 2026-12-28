@@ -858,6 +858,10 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("tested main side-by-side with stable", False),
         ("compared two commits", False),
         ("tested both tags", False),
+        ("tested two local checkouts", False),
+        ("tested two tagged releases", False),
+        ("tried the old and new versions", False),
+        ("tested the main and feature branches", False),
         ("switched to main", False),
     ],
 )
@@ -1160,6 +1164,8 @@ def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> 
         "I used two shipping tags.",
         "I tried the checkout flow with a shipping tag.",
         "I tested two checkout flows.",
+        "I tested the shipping tag alongside the tracking tag.",
+        "I tested checkout with a shipping tag.",
     ],
 )
 async def test_an_input_can_mention_a_tag_or_checkout(report: str) -> None:
@@ -1255,3 +1261,66 @@ async def test_an_ordinary_action_still_uses_the_named_method(verb: str, defer: 
         sources=local,
     )
     assert result.shortlist == (_ONE,)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "self.region",
+        "self.region is None",
+        "check((self.region))",
+        "check(self.region)",
+        "check((broken_envelope.region))",
+        "broken_envelope.region",
+    ],
+)
+@pytest.mark.parametrize("defer", [True, False])
+async def test_a_second_guard_cannot_supply_the_decision_field(guard: str, defer: bool) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: f"""class Ticket:
+    def choose_default_currency(self, broken_envelope):
+        if {guard}:
+            log()
+        if broken_envelope.region_count:
+            return self.default_currency
+        return self.currency
+""",
+    }
+    rows, preview = _evidence(sources)
+    catalog = _catalog(rows)
+    local = (
+        catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
+        if defer
+        else catalog.with_sources(sources, expected_commit=_PIN)
+    )
+    assert local
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(
+        "I sent Mailbox a broken envelope. Where does Ticket choose the default region?",
+        namespace="code-a",
+        sources=local,
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "value", ["self.default_region", "self.default_currency", "self.region_count", "", "None"]
+)
+def test_a_field_test_must_control_the_requested_result(value: str) -> None:
+    sources = {
+        **_OBSERVED,
+        _ONE: f"""class Ticket:
+    def choose_region(self, envelope):
+        if envelope.broken and not envelope.region:
+            return {value}
+        return envelope.region
+""",
+    }
+    rows, preview = _evidence(sources)
+    local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
+    assert local
+    query = "I sent Mailbox a broken envelope. Where does Ticket choose the default region?"
+    paths = local._check_preview(query, "org", "code-a", preview)
+    assert paths == ((_ONE,) if value == "self.default_region" else ())
