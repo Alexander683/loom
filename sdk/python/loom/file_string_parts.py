@@ -65,6 +65,10 @@ _BOUNDARY = re.compile(
     r"(?:last |rightmost )?([a-z]+) (?:(?:marking|that marks) (?:the )?boundary between|"
     rf"separating|(?:that )?separates) (?:the )?({_LABEL}) (?:and|from) (?:the )?([a-z]+)"
 )
+_SPLIT = re.compile(
+    r"\b(?:boundary between|separat\w*|splits?|splitting|partitions?|partitioned|partitioning|"
+    r"divides?|divided|dividing|delimit\w*)\b"
+)
 _SEPARATORS = {
     "hyphen": "-",
     "dash": "-",
@@ -138,7 +142,7 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
         (not named and description)
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
-            and ("boundary between" in action or "separat" in action)
+            and _SPLIT.search(action)
         )
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):

@@ -16,6 +16,7 @@ from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     _PAIR_HEAD,
+    _PREFACE,
     Sentence,
     inline_names,
     sentences,
@@ -56,11 +57,9 @@ _SHA = re.compile("(?!0{40})[0-9a-f]{40}")
 _REQUEST = re.compile(rf"\b(?:{_QUESTION_START.pattern}|{_COMMAND.pattern})", re.I)
 # An embedded question about a separator or a member named "where"
 # cannot start another request for a file.
+_TARGET_BREAK = re.compile(r",? +and +|[;,] +", re.I)
 _TARGET_START = re.compile(
-    r"(?:^|[.;?] +(?:and +)?|,? +and +|, +)"
-    r"(?:(?:can|could|would) you )?(?:please )?(?:in )?"
-    rf"(?!how to )(?={_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )",
-    re.I,
+    rf"(?:in )?(?!how to )(?:{_PAIR_HEAD.pattern}|{_COMMAND.pattern}|who )", re.I
 )
 _DEFINITION_INTENT = re.compile(
     rf"\b{_DEFINITION_REQUEST.format(name=r'.+?')}"
@@ -353,15 +352,16 @@ def _separate_targets(query: str, anchors: tuple[str, ...]) -> bool:
     """Each independent request must supply its own declaration."""
     if not 2 <= len(anchors) <= 3:
         return False
-    report, *clauses = _TARGET_START.split(query)
-    return (
-        len(clauses) == len(anchors)
-        and not _ordered_anchors(report)
-        and all(
-            _ordered_anchors(clause) == (name,)
-            for clause, name in zip(clauses, anchors, strict=True)
-        )
-    )
+    targets = []
+    for part in sentences(query):
+        for clause in _TARGET_BREAK.split(part.text):
+            action = _PREFACE.sub("", clause, count=1)
+            names = _ordered_anchors(clause)
+            if _TARGET_START.match(action):
+                targets.append(names)
+            elif names:
+                return False
+    return targets == [(name,) for name in anchors]
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:

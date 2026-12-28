@@ -490,11 +490,23 @@ def test_a_reported_operand_is_not_an_independent_location() -> None:
     )
 
 
-def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names() -> None:
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Which line decides which dot separates the PackageName from the ReleaseTag?",
+        "Which line splits PackageName and ReleaseTag on a dot?",
+        "Where does the parser split PackageName from ReleaseTag at a dot?",
+        "Which step partitions PackageName and ReleaseTag at the last dot?",
+        "What divides PackageName from ReleaseTag at a dot?",
+        "Which dot is the delimiter between PackageName and ReleaseTag?",
+    ],
+)
+def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names(
+    request_text: str,
+) -> None:
     _check(
         "class PackageName: pass\n",
-        "Our archive filename has a hyphenated PackageName. "
-        "Which line decides which dot separates the PackageName from the ReleaseTag?",
+        "Our archive filename has a hyphenated PackageName. " + request_text,
         rival="class ReleaseTag: pass\n",
         reads=0,
     )
@@ -534,6 +546,21 @@ def test_archive_fields_can_share_method_names() -> None:
             "where",
             "submit_order",
             "Where does InvoiceBuilder.where() select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "Will you please show me where InvoiceBuilder selects a formatter and where OrderService submits the order?",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "I'm trying to locate where InvoiceBuilder selects a formatter and I would like to find where OrderService submits the order.",
+        ),
+        (
+            "select_formatter",
+            "submit_order",
+            "I would like to find where InvoiceBuilder selects a formatter. Will you tell me where OrderService submits the order?",
         ),
         (
             "select_formatter",
