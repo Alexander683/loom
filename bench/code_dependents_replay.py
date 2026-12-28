@@ -415,7 +415,7 @@ async def phase_replay(
     cur: dict[str, Any] = {}
 
     async def ingest_capture(*a: Any, **kw: Any) -> Any:
-        # Match the base and reference passes. Only the worker needs the model label.
+        # Keep the model label on chunk rows. Write stubs as in the two full passes.
         kw["embedder"] = None
         stats = await ingest_mod.ingest_file(*a, **kw)
         key = "dep" if kw.get("edges_only") else "touched"
@@ -565,8 +565,7 @@ async def phase_replay(
 
 
 class _StubEmbedder:
-    """The worker only reads .model_name from the embedder for stats and
-    passes it on; ingest_file gets embedder=None via the capture in phase_replay."""
+    """Provide the model name to the worker without enabling embeddings."""
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name

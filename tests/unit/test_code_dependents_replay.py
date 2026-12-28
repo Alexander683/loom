@@ -74,7 +74,7 @@ async def test_replay_uses_each_new_commit_and_restores_the_outer_source(
         await kwargs["ingest_file"](
             path="src/Caller.java",
             embedder=kwargs["embedder"],
-            embedding_model=args.model,
+            embedding_model=kwargs["embedder"].model_name,
         )
         reads.append(ingest_resolve._GIT_TEXT_SOURCE.get())
         if len(reads) == 2:
