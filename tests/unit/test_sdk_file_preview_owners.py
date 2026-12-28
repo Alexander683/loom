@@ -597,9 +597,9 @@ async def test_named_files_do_not_override_a_visible_stub(defer: bool) -> None:
 
 
 @pytest.mark.parametrize("defer", [False, True])
-@pytest.mark.parametrize("nested", [True, False])
+@pytest.mark.parametrize("shape", ["plain", "nested", "clipped"])
 async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(
-    defer: bool, nested: bool
+    defer: bool, shape: str
 ) -> None:
     paths = ("src/TicketLog.py", "src/AccountData.py")
     data = {
@@ -607,15 +607,20 @@ async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(
         paths[1]: _FILES[_TWO].replace("Account", "AccountData"),
     }
     query = _ASK.replace("Ticket", "TicketLog").replace("Account", "AccountData")
-    if nested:
+    if shape == "nested":
         data = {
             p: text + "    class Options:\n        enabled = True\n" for p, text in data.items()
         }
+    elif shape == "clipped":
+        base = "Abstract" * 20
+        data[paths[0]] += f"    class Options({base}):\n        enabled = True\n"
     rows, preview = _evidence(data)
     for file, row in zip(rows, reversed(preview["results"]), strict=True):
         symbol = row["symbol"].rsplit("::", 1)[0]
         cls = symbol.rsplit("::", 1)[1]
-        if nested:
+        if shape == "clipped" and row["path"] == paths[1]:
+            continue
+        if shape != "plain":
             file["declarations"][1]["end_line"] = 3
             symbol += "::Options"
             file["declarations"].append(
@@ -632,7 +637,8 @@ async def test_a_class_with_the_same_name_as_its_module_is_not_a_method(
                 kind="class_skeleton",
                 symbol=symbol,
                 start_line=4,
-                body="4\t    class Options:\n5\t        enabled = True\n",
+                body=("" if shape == "clipped" else "4\t    class Options:\n")
+                + "5\t        enabled = True\n",
             )
         else:
             row.update(kind="class", symbol=symbol, start_line=1, body=f"1\tclass {cls}:\n")

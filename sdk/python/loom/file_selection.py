@@ -745,7 +745,13 @@ def _python_method_owner(row: Mapping[str, Any]) -> str:
         return ""
     symbol: str = row["symbol"]
     parts = symbol.rsplit("::", 2)
-    if len(parts) != 3 or (row.get("kind") in ("class", "class_skeleton") and _python_names(row)):
+    if len(parts) != 3:
+        return ""
+    # Nested classes have the same number of symbol parts. Their header
+    # can be omitted too. Only a visible method opening contradicts the kind.
+    if row.get("kind") in ("class", "class_skeleton") and not _python_names(
+        {**row, "kind": "method"}
+    ):
         return ""
     return parts[1]
 
