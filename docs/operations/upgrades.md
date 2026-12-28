@@ -611,6 +611,19 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## The part limit grant
+
+The vector index part budget reads each graph table's `max_parts_in_total`, which a
+table without its own takes from the server's defaults in `system.merge_tree_settings`
+or, for a Replicated engine, `system.replicated_merge_tree_settings`. `loom ch-setup`
+grants `SELECT` on both. A Loom user given the setup SQL of an earlier release lacks the
+second, which a server that requires grants on system tables refuses. There, an admin
+runs `GRANT SELECT ON system.replicated_merge_tree_settings TO <user>`, before or after
+the upgrade. Until then boot and `loom doctor` warn of it; no first documents build is
+placed, a set of `hnsw` that would place one is refused, no `ivf` band is allocated, and
+`loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
+writes and placed indexes go on.
+
 ## Embedding key at boot
 
 Every Loom server and workers process refuses to boot when the embedder it serves needs a
@@ -1291,7 +1304,7 @@ Migration 500 holds no statement: it marks the release that reads a link table
 spec that does not parse and serves nothing of the binding, so an add, a switch or a spec
 change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, until every
 live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 1005). Before a rollback below it, give each such binding a spec without a link table
+rule 1006). Before a rollback below it, give each such binding a spec without a link table
 with `tracker.source.set_mapping`.
 
 ## Tracker store switching
