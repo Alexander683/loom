@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom.file_intent import ClassRole, class_role, class_roles, sentences
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
+    directories_agree,
     indexed_class,
     indexed_method,
     unscoped_report,
@@ -140,6 +141,7 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ...
             or parts[0].asked
             or len(_ordered_anchors(query)) < 2
             or not unscoped_report(parts[0].text)
+            or re.search(r"\b(?:from|checkout)\b", parts[0].text, re.I)
             or not (role := class_role(parts[1].action))
             or _ordered_anchors(role.action)
         ):
@@ -165,7 +167,13 @@ def requested_members(
     matches = []
     for role in roles:
         member = _match(catalog, rows, role, terms)
-        if not member or (len(roles) == 1 and not member.exact):
+        if not member or (
+            len(roles) == 1
+            and (
+                not member.exact
+                or not directories_agree(catalog, sentences(query)[0].text, member.method.path)
+            )
+        ):
             return None
         matches.append(member)
     matches.sort(key=lambda m: tuple(files).index(m.method.path))

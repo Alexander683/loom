@@ -617,18 +617,25 @@ _OTHER_OWNER = re.compile(
 
 def _context_only(query: str) -> bool:
     """Named operations can be inputs to a request for another artifact."""
-    if len(query) > 256 or len(_ordered_anchors(query)) < 2:
+    if len(query) > 256 or len(anchors := _ordered_anchors(query)) < 2:
         return False
     # The report can name the operations or mention other artifacts.
     # When there is an explicit request, use it to determine their role.
-    parts = sentences(query)
+    parts = sentences(inline_names(query, anchors))
+    # Digits and underscores within a named identifier are not prose.
+    # Mask only those names when checking for a separate command.
+    lead = (
+        re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], parts[0].text)
+        if parts
+        else ""
+    )
     # A report can name another class without requesting its file. Never
     # discard a command such as "open TicketLog" as background.
     if (
         len(parts) == 2
         and not parts[0].asked
-        and simple_report(parts[0].text)
-        and (role := class_subject(parts[1].action.replace("`", "")))
+        and simple_report(lead)
+        and (role := class_subject(parts[1].action))
         and not _ordered_anchors(role.action)
     ):
         return True

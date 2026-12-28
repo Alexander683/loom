@@ -66,7 +66,7 @@ _COMMAND = re.compile(
 
 _REPORT_REQUEST = re.compile(
     r"\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
-    r"compare|include|look (?:up|for|into|at)|need|want|read|open|name|display|highlight|"
+    r"compare|include|look (?:up|for|into|at)|need|want|require|read|open|name|display|highlight|"
     r"summarize|print|get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
     r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
     r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|me|us|"
@@ -279,14 +279,16 @@ def class_subject(step: str, *, shared_command: bool = False) -> ClassRole | Non
     if not (hit := _CLASS_SUBJECT.match(clause)):
         return None
     action = clause[hit.end() :]
-    if not action or _REQUEST.search(action) or " and " in action.lower():
+    if not action or _REQUEST.search(action):
         return None
     return ClassRole(hit[1], action)
 
 
 def class_role(step: str, *, shared_command: bool = False) -> ClassRole | None:
     role = class_subject(step, shared_command=shared_command)
-    return role if role and re.fullmatch("[a-z][a-zA-Z -]*", role.action) else None
+    if not role or " and " in role.action.lower():
+        return None
+    return role if re.fullmatch("[a-z][a-zA-Z -]*", role.action) else None
 
 
 def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
