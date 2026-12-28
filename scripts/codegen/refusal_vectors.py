@@ -51,6 +51,9 @@ DESCRIPTION = (
 SAMPLES: dict[str, Any] = {
     "consent_link": CONSENT_LINK,
     "fields": ["source_uri"],
+    "findings": [
+        {"rule": "foreign_url", "action": "refuse", "field": "description", "detail": "example.com"}
+    ],
     "index": 0,
     "limit": 3600,
     "mailboxes": [{"address": "shared@example.com", "rule": "x", "text": "x"}],

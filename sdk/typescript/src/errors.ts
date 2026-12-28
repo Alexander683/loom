@@ -6,7 +6,8 @@ import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
  *
  * Every failed call raises a `LoomError` carrying the HTTP status, the server's
  * `detail.code`, its message, the request id echoed by the server and the raw
- * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`). Subclasses mirror the Python SDK's hierarchy so a caller can
+ * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`).
+ * Subclasses mirror the Python SDK's hierarchy so a caller can
  * `catch (e) { if (e instanceof NotFound) … }` in either language.
  */
 
@@ -176,8 +177,9 @@ export class AuthError extends LoomError {}
  * The person has not approved the bot, or their consent ended: thrown by
  * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
  * them `consentLink`, to them alone; "" when the server signed none. Neither the message,
- * `detail`, `JSON.stringify` nor `util.inspect` of the error holds the link, and no client
- * renews a token or resends the call for it.
+ * `detail`, `JSON.stringify` nor `util.inspect` of the error, short of
+ * `customInspect: false`, holds the link, and no client renews a token or resends the
+ * call for it.
  */
 export class DelegationRequired extends AuthError {
   readonly #consentLink: string;
@@ -190,7 +192,10 @@ export class DelegationRequired extends AuthError {
     return this.#consentLink;
   }
 
-  /** What `console.log` and `util.inspect` show, whatever their options: the error, with no getter read. */
+  /**
+   * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
+   * error, with no getter read.
+   */
   [Symbol.for("nodejs.util.inspect.custom")](
     _depth: number,
     options: object,

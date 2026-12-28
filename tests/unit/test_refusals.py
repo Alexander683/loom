@@ -138,16 +138,18 @@ def _keyword(call: ast.Call, name: str, resolve: Resolve) -> str | None:
     return next((resolve(k.value) for k in call.keywords if k.arg == name), None)
 
 
-def _computed_reasons() -> dict[str, str]:
-    """Each reason a raise site computes, which no expression there names, with the error
-    class that raises it: a mailbox the mail guard refuses raises `ValidationError` with
-    its verdict's reason (`server.knowledge.app.mail_guard.require_none_refused`), each of
-    the guard's `REASONS` but the 503 of a person store it could not read."""
+def _computed_reasons() -> dict[tuple[str, str], frozenset[str]]:
+    """The reasons each raise site computes, under its module and the source of its
+    `reason=`, which names no string: a mailbox the mail guard refuses raises with its
+    verdict's reason (`server.knowledge.app.mail_guard.require_none_refused`), each of the
+    guard's `REASONS` but the 503 of a person store it could not read, which `require_facts`
+    raises before any verdict. The walk gives each reason the class and code of that call;
+    a site whose `reason=` no longer reads as its key leaves its rows raised by no error
+    class."""
     from server.knowledge.domain import mail_guard
 
-    return {
-        r: "ValidationError" for r in mail_guard.REASONS.values() if r != "person_stores_unread"
-    }
+    refused = frozenset(mail_guard.REASONS.values()) - {"person_stores_unread"}
+    return {("server.knowledge.app.mail_guard", "verdict.reason"): refused}
 
 
 def _class_reasons() -> dict[str, str]:
@@ -247,12 +249,12 @@ def _resolver(module: _Module, strings: dict[str, dict[str, str]]) -> Resolve:
 
 def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
     """Each reason raised by an error class under `server/` outside the table, with what
-    each site answers: a call or a class's own `super().__init__` (`_reason_calls`), a
-    token error's class-level reason, or a reason the site computes (`_computed_reasons`);
-    and each reason a dict names in a `"reason"` entry. A `reason=`, `code=` or entry is
-    read when it is a string or a name bound to one (`_resolver`); a `code=` at the site
-    overrides the class's code. Each module is parsed once (`_read`), and its names
-    resolve once every module's strings are known."""
+    each site answers: a call or a class's own `super().__init__` (`_reason_calls`), each
+    reason such a call computes (`_computed_reasons`), or a token error's class-level
+    reason; and each reason a dict names in a `"reason"` entry. A `reason=`, `code=` or
+    entry is read when it is a string or a name bound to one (`_resolver`); a `code=` at
+    the site overrides the class's code. Each module is parsed once (`_read`), and its
+    names resolve once every module's strings are known."""
     sites: dict[str, set[Site]] = {}
 
     def add(reason: str, name: str, code: str | None, call: ast.Call | None = None) -> None:
@@ -270,8 +272,7 @@ def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
 
     for holder, held in _class_reasons().items():
         add(held, holder, None)
-    for computed, raiser in _computed_reasons().items():
-        add(computed, raiser, None)
+    computed = _computed_reasons()
     modules = [_read(path, classes) for path in sorted(SERVER.rglob("*.py"))]
     strings = {m.name: m.strings for m in modules}
     table = _module(TABLE)
@@ -282,7 +283,10 @@ def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
         if module.name == table:
             continue
         for name, call in module.calls:
-            if reason := _keyword(call, "reason", resolve):
+            said = next(k.value for k in call.keywords if k.arg == "reason")
+            named = resolve(said)
+            key = (module.name, ast.unparse(said))
+            for reason in {named} if named else computed.get(key, frozenset()):
                 add(reason, name, _keyword(call, "code", resolve), call)
     return Walk(sites, oauth)
 
@@ -402,7 +406,8 @@ def test_row_status_is_its_raise_sites(sites: dict[str, set[Site]]) -> None:
     }
     assert pending == {True, False}
     # A reason a module binds to a name (`alias_rows.TAKEN`), one it imports
-    # (`source_reads_as.READS_AS_PERSON`), and one the mail guard computes.
+    # (`source_reads_as.READS_AS_PERSON`), and one the mail guard computes, under the class
+    # of the call that raises it.
     taken = Site(409, "PRECONDITION_FAILED", "PreconditionFailedError", False)
     refused = Site(422, "VALIDATION_FAILED", "ValidationError", False)
     assert taken in sites["alias_taken"]

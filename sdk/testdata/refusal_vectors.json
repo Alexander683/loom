@@ -498,7 +498,14 @@
           "code": "VALIDATION_FAILED",
           "message": "refused: description_lint",
           "reason": "description_lint",
-          "findings": "x",
+          "findings": [
+            {
+              "rule": "foreign_url",
+              "action": "refuse",
+              "field": "description",
+              "detail": "example.com"
+            }
+          ],
           "category": "input",
           "retryable": false,
           "next_step": "Remove the named text or link, then save again."
