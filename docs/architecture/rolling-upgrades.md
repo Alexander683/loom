@@ -25057,20 +25057,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
-     (the source worker only, no migration; no wire field added or removed): worker N
-     reads a live profile that names a `credential` block in place of `service_records`
-     and `bearer_audience`, and sends its `service` operations with the token it mints
-     from the block; it also reads a block of kind `github_app`, in a live profile or a
-     service profile. A worker one release behind refuses to start on a live profile
-     that names the block, as on any key it does not know, and refuses a block of that
-     kind in any profile. So the operator mounts such a profile only once every worker
-     replica that serves it runs N, and replaces it with a profile that names service
-     records before rolling a worker back. Loom approves a profile by its digest alone
-     and reads none of it, so a server of either build serves it unchanged, and nothing
-     is stored. `source_worker/tests/test_live_profiles.py`,
-     `source_worker/tests/test_live_op_route.py` and
-     `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
-     gate does not check this rule.
+      (the source worker only, no migration; no wire field added or removed): worker N
+      reads a live profile that names a `credential` block in place of `service_records`
+      and `bearer_audience`, and sends its `service` operations with the token it mints
+      from the block; it also reads a block of kind `github_app`, in a live profile or a
+      service profile. A worker one release behind refuses to start on a live profile
+      that names the block, as on any key it does not know, and refuses a block of that
+      kind in any profile. So the operator mounts such a profile only once every worker
+      replica that serves it runs N, and replaces it with a profile that names service
+      records before rolling a worker back. Loom approves a profile by its digest alone
+      and reads none of it, so a server of either build serves it unchanged, and nothing
+      is stored. `source_worker/tests/test_live_profiles.py`,
+      `source_worker/tests/test_live_op_route.py` and
+      `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1007. **A live profile's `service_headers`** (the source worker only, no migration; no
+      wire field added or removed): worker N reads a live profile that names
+      `service_headers` in place of `service_records`, and sends its `service` operations
+      with the token of each header's `bearer` record in that header and no
+      `Authorization` header. A worker one release behind refuses to start on a live
+      profile that names the key, as on any key it does not know. So the operator mounts
+      such a profile only once every worker replica that serves it runs N, and unmounts it
+      before rolling a worker back. Loom approves a profile by its digest alone and reads
+      none of it, so a server of either build serves it unchanged, and nothing is stored:
+      the records are the operator's service records, which N reads as N-1 does.
+      `source_worker/tests/test_live_profiles.py`,
+      `source_worker/tests/test_live_op_route.py` and
+      `source_worker/tests/test_upstream_http.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1007. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;
