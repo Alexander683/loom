@@ -94,7 +94,7 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
     ch.on("SELECT active, row_kind FROM loom.code_repos", point_read)
     ch.on("SELECT namespace FROM loom.code_repos", org_read)
     ch.on(grant_cache._SPELLINGS, lambda sql, params: [{"held": [params["sub"]], "capping": []}])
-    ch.on(grant_cache._ranks_statement(["-"], [])[0], lambda sql, params: [{"grants": []}])
+    ch.on("groupArray((namespace, rank, classes))", lambda sql, params: [{"grants": []}])
     return ch.install(monkeypatch)
 
 

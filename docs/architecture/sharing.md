@@ -1035,23 +1035,25 @@ A watermark move re-reads only what its kind made stale, in each process, once p
 and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of 25,
 84,000 grant rows; p50 of 7):
 
-| Change   | Re-read                                                              | Rows read | p50   |
-| -------- | -------------------------------------------------------------------- | --------- | ----- |
-| a grant  | the grant map of each person that asks, with a verified alias        | 181,000   | 41 ms |
-| a grant  | the grant map of each person that asks, with no alias                | 133,000   | 34 ms |
-| a grant  | the grant map of each group, service account or `everyone` that asks | 84,000    | 7 ms  |
-| a group  | the org's groups                                                     | 200       | 2 ms  |
-| the tree | the org's tree                                                       | 48,000    | 8 ms  |
+| Change   | Re-read                                                       | Rows read | p50   |
+| -------- | ------------------------------------------------------------- | --------- | ----- |
+| a grant  | the grant map of each person that asks, with a verified alias | 181,000   | 41 ms |
+| a grant  | the grant map of each person that asks, with no alias         | 133,000   | 34 ms |
+| a grant  | the grant map of each subject of one spelling that asks       | 84,000    | 7 ms  |
+| a group  | the org's groups                                              | 200       | 2 ms  |
+| the tree | the org's tree                                                | 48,000    | 8 ms  |
 
 Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
 ordered by namespace, not by subject, and a skip index on the subject prunes nothing at this
 granule size. A person's read also reads the org's registry rows, twice when the person has
-a verified alias, and the alias rows, so its rows read exceed the org's grant rows. A grant
-row's p50 is the read's server time, under the decision settings a request's read sends.
-Under the Postgres authority it reads the subject's rows alone, on the head's
-`(lower(subject), org)` index. There a group change re-reads, per principal that asks, the
-groups listing that principal, on the member rows' `(org, member)` index, in place of the
-org's groups, and the tree comes from its head.
+a verified alias, and the alias rows, so its rows read exceed the org's grant rows; a
+subject of one spelling (a group, an agent, an end user, a service account, `everyone` or
+the public principal) reads the grant rows alone. The p50 of each grant re-read is its
+server time, under the decision settings a request's read sends. Under the Postgres
+authority it reads the subject's rows alone, on the head's `(lower(subject), org)` index.
+There a group change re-reads, per principal that asks, the groups listing that principal,
+on the member rows' `(org, member)` index, in place of the org's groups, and the tree comes
+from its head.
 
 ## Erasure
 

@@ -163,12 +163,11 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        from server.core.grant_cache import _SPELLINGS, _ranks_statement
+        from server.core.grant_cache import _SPELLINGS
 
         if sql == _SPELLINGS:
             return [_Row(held=[params["sub"]], capping=[])]
-        # The grant rows of those spellings, each list in one parameter: none.
-        if sql == _ranks_statement(["-"], [])[0]:
+        if "groupArray((namespace, rank, classes))" in sql:  # the grant rows of those: none
             return [_Row(grants=[], expires_at=None)]
         if self._rows is None:
             return []
