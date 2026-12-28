@@ -646,8 +646,10 @@ def _details(action: str, terms: _Terms) -> _Words:
         ):
             return frozenset()
         item = re.sub(r"^(?:an?|the) ", "", group)
-        if not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item) or re.search(
-            r"\w+(?:ing|ly)\b", item
+        if (
+            not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item)
+            or re.search(r"\w+(?:ing|ly)\b", item)
+            or _TRAILING.fullmatch(item.split()[-1])
         ):
             return frozenset()
     return frozenset(terms(" ".join(groups[::2]))).difference(terms("self cls"))

@@ -232,13 +232,15 @@ def test_only_a_direct_object_can_support_the_other_role(tail: str) -> None:
 @pytest.mark.parametrize(
     ("action", "operand"),
     [
+        ("display the bill twice", "twice"),
+        ("display the bill today", "today"),
         ("display the bill after payment fails", "payment"),
         ("display the bill before the address expires", "address"),
         ("display the bill before formatting", "formatting"),
         ("display the bill after the price changes", "price"),
     ],
 )
-def test_a_condition_cannot_supply_the_object(action: str, operand: str) -> None:
+def test_a_condition_or_adverb_cannot_supply_the_object(action: str, operand: str) -> None:
     files = _files(right=_SECOND.replace("self.formatted", "self." + operand))
     query = _QUERY.replace("display the formatted address", action)
     catalog = _catalog(_listing(files))
