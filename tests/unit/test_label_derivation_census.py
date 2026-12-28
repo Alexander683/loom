@@ -412,7 +412,6 @@ UNLABELLED: dict[str, str] = {
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"
     ),
-    "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
     "memory.set_from_messages": "stores extracted memories in the namespace",
     "memory.update": "revises a memory in the namespace",
@@ -442,6 +441,17 @@ UNLABELLED: dict[str, str] = {
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
     "skill.save": "stores a skill in the namespace",
+}
+
+# Ops that compute their write's label from the writer's reads and declarations, as an op
+# that stores content does but without per-item reads, and store the row in the namespace
+# itself, never in its derived shadow: the row carries the label's removals, and a label
+# that names a namespace or a person, or text per-item reads attribute, is refused.
+IN_NAMESPACE: dict[str, str] = {
+    "memory.record.write": (
+        "stores a record with its label's removals; refuses a label that names a namespace "
+        "or a person, and record text per-item reads attribute"
+    ),
 }
 
 # Ops that take no content but store rows built from rows they read in a content table:
@@ -566,17 +576,18 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in UNLABELLED, f"{where}: {name}"
+            assert _marked(name) or name in {**UNLABELLED, **IN_NAMESPACE}, f"{where}: {name}"
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
+    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **DERIVES}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
+    counted = len(NOT_STORING) + len(UNLABELLED) + len(IN_NAMESPACE) + len(DERIVES)
+    assert len(listed) == counted, "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
 
 

@@ -906,12 +906,12 @@ async def _require_recorded(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
         raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
 
 
-async def refuse_drawn_from_items(ctx: WriteContext) -> None:
-    """Refuse a decision's or a review's text, served across its namespace with no item,
-    when per-item reads attribute it (`_write_evidence`): 422 `derived_from_mirror`,
-    counted as a refused write drawn from a mirror. 503 `derivation_pending` while those
-    reads are not all recorded (`_require_recorded`); `_write_evidence`'s own refusals pass
-    through. Nothing with no writer."""
+async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_ITEMS_TEXT) -> None:
+    """Refuse a decision's, a review's or a typed record's text, served across its
+    namespace with no item, when per-item reads attribute it (`_write_evidence`): 422
+    `derived_from_mirror` with `text`, counted as a refused write drawn from a mirror. 503
+    `derivation_pending` while those reads are not all recorded (`_require_recorded`);
+    `_write_evidence`'s own refusals pass through. Nothing with no writer."""
     found = await _write_evidence(ctx)
     if found is None:
         return
@@ -919,7 +919,7 @@ async def refuse_drawn_from_items(ctx: WriteContext) -> None:
     if not found.entries:
         return
     metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(DECISION_FROM_ITEMS_TEXT, namespaces=())
+    raise DerivedFromMirrorError(text, namespaces=())
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
@@ -1743,6 +1743,14 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
+    """The 422 `label_too_wide` (limit 0) of a write whose row is stored where no label
+    naming `names` can ride it, such as a typed record in its namespace: `text` formatted
+    with the names, at most `LABELS_MAX` of them listed and the rest counted."""
+    named, listed = _listed(names)
+    return LabelTooWideError(text.format(names=listed), namespaces=named, limit=0, cause=cause)
 
 
 def _derivation_refused(out: Refusal, fields: str) -> DerivationRequiredError:
