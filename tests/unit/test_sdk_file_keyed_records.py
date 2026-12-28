@@ -234,3 +234,20 @@ def test_a_property_local_key_cannot_overwrite_the_record_after_name_mangling():
         .replace("index[key] = product", "index[_Inventory__product] = __product")
     )
     _check(sources, _QUERY, (), links=_CALL)
+
+
+def test_the_class_must_bind_the_property():
+    sources = dict(_SOURCE)
+    sources[_FILES[1]] = sources[_FILES[1]].replace("@property", "global products\n    @property")
+    _check(sources, _QUERY, (), links=_CALL)
+
+
+def test_a_private_global_in_the_class_can_replace_the_import():
+    sources = {
+        path: text.replace("parse_row_products", "_Inventory__parse_row_products").replace(
+            "@property",
+            "global __parse_row_products\n    __parse_row_products = list\n    @property",
+        )
+        for path, text in _SOURCE.items()
+    }
+    _check(sources, _QUERY, (), links=_CALL)

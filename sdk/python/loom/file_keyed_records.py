@@ -248,6 +248,10 @@ def _get(expr: ast.expr, row: str) -> str:
     return ""
 
 
+def private(name: str) -> bool:
+    return name.startswith("__") and not name.endswith("__")
+
+
 def records(
     fn: ast.FunctionDef, cls: ast.ClassDef, name: str, checked: Callable[[], tuple[str, str] | None]
 ) -> Records | None:
@@ -293,7 +297,7 @@ def records(
         ):
             writes = _bindings(fn)
             # A class can mangle distinct spellings into the same local name.
-            if any(n.startswith("__") and not n.endswith("__") for n in (name, *writes)):
+            if any(map(private, (name, *writes))):
                 return None
             if (
                 writes[name]

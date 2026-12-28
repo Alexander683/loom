@@ -593,7 +593,10 @@ class ResultIndex:
                 not use
                 or self._bindings(tree)[fn.name]
                 or any(self._bindings(s)["property"] for s in (tree, cls))
-                or "property" in self._scope(tree).redirected
+                or not self._scope(tree).redirected.isdisjoint(("property", fn.name))
+                # Private globals in a nested class can replace a module binding.
+                or any(map(file_keyed_records.private, self._scope(tree).redirected))
+                or any(map(file_keyed_records.private, self._scope(target[2]).redirected))
             ):
                 return None
             writes = self._bindings(target[2])
