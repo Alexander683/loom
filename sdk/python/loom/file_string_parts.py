@@ -120,21 +120,6 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
-def names_string_parts(parts: tuple[Sentence, ...]) -> bool:
-    """A formatting or split request still needs source if its report conflicts."""
-    first = parts[0]
-    if "archive" in first.lower:
-        claim = ". ".join(part.action.lower() for part in parts)
-        if _DESCRIBED.match(claim) or _CONTAINS.match(claim):
-            return True
-    return bool(
-        _ORDER.fullmatch(first.action)
-        or _MOVED.fullmatch(first.action)
-        or _ROUND_TRIP.fullmatch(first.action)
-        or (len(parts) == 2 and _ORDER_ONLY.fullmatch(parts[1].action))
-    )
-
-
 def string_request(catalog: FileCatalog, query: str) -> str | None:
     """A filename alone cannot establish sorting or a split between two fields."""
     if len(query) > 256:

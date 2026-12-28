@@ -27,6 +27,7 @@ from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _QUESTION_START,
+    _WHERE,
     _complete,
     _is_package_reference,
     _locations,
@@ -45,7 +46,7 @@ from loom.file_sources import (
     source_catalog,
     source_paths,
 )
-from loom.file_string_parts import names_string_parts, string_request
+from loom.file_string_parts import string_request
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -306,7 +307,10 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or names_string_parts(parts)
+                # Check the same intent as source selection, even for a
+                # conflicting field. Two location clauses can independently
+                # mention a formatter and an order.
+                or (string_request(self, query) is not None and len(_WHERE.findall(original)) < 2)
             ):
                 return ()
             named = self._linked(anchors)

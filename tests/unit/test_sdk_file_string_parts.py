@@ -453,6 +453,13 @@ def test_a_sort_field_and_owner_are_not_two_requested_declarations() -> None:
     _check(source.replace("sorted(self.label_names)", "self.label_names"), question, rival=rival)
     _check(source, question.replace("their order", "its order"), rival=rival, reads=0)
     _check(source, question.replace("str()", "repr()"), rival=rival)
+    _check(
+        source,
+        "After I round-trip a ParcelItem through repr(), its label_names have moved around. "
+        "Which formatter sets the order of label_names?",
+        rival=rival,
+        reads=0,
+    )
     _check(source, question.replace("have moved around", "have not moved around"), rival=rival)
 
 
@@ -466,10 +473,42 @@ def test_a_conflicting_archive_report_cannot_be_answered_by_its_field_names() ->
     )
 
 
-def test_two_separate_locations_can_mention_a_formatter_and_an_order() -> None:
+def test_archive_fields_can_share_method_names() -> None:
+    _check(
+        "class Package:\n    def package_name(self): pass\n",
+        "Our archive filename has a hyphenated package_name. "
+        "Which line decides which dot separates the package_name from the release_tag?",
+        rival="class Release:\n    def release_tag(self): pass\n",
+        reads=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "query"),
+    [
+        (
+            "select_formatter",
+            "submit_order",
+            "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?",
+        ),
+        (
+            "parse_shipment",
+            "store_revision",
+            "Our archive filename has a hyphenated shipment code. Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
+        ),
+        (
+            "parse_shipment",
+            "store_revision",
+            "Our archive's shipment code contains hyphens. Where does InvoiceBuilder parse the shipment and where does OrderService store the revision?",
+        ),
+    ],
+)
+def test_two_separate_locations_can_mention_string_parts(
+    first: str, second: str, query: str
+) -> None:
     sources = {
-        _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
-        "lib/sales.py": "class OrderService:\n    def submit_order(self): pass\n",
+        _PATH: f"class InvoiceBuilder:\n    def {first}(self): pass\n",
+        "lib/sales.py": f"class OrderService:\n    def {second}(self): pass\n",
     }
     files = [_file(path, text) for path, text in sources.items()]
     catalog = from_files(
@@ -479,9 +518,6 @@ def test_two_separate_locations_can_mention_a_formatter_and_an_order() -> None:
         include_links=True,
     )
     assert catalog
-    query = (
-        "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?"
-    )
     read = Mock(return_value=sources)
     for local in (
         catalog,
