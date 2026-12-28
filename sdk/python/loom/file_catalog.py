@@ -203,10 +203,10 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         "",
         action,
     )
-    # Allow a verb with one object or a named check with a relative
-    # clause. A longer suffix can ask the reader for another location.
+    # Require a determiner after the verb. Without it, "instantiation
+    # occurs" can describe use of the class in a different file.
     shape = (
-        r"[a-z]+ (?:(?:the|an?|these|those|that|this|its) )?[a-z]+(?: [a-z]+)?"
+        r"[a-z]+ (?:the|an?|these|those|that|this|its) [a-z]+(?: [a-z]+)?"
         if role
         else (
             r"(?:comparison|check|calculation|conversion|validation) that "
