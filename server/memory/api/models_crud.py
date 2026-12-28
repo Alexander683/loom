@@ -359,6 +359,11 @@ class MemoryGetOutput(
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: a key whose
+    # row its label scope leaves out answers as one no row holds, and `left_out` counts the
+    # documents of such rows the caller's per-item check admits, 0 when none. Left out
+    # otherwise, and from an entry of a bulk read.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
     unchanged: bool = False
@@ -1826,6 +1831,10 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
+    # The `include_per_item` entry, as memory.list answers it: `left_out` counts the
+    # documents of the rows carrying per-item entries that the read's label scope leaves
+    # out and the caller's per-item check admits. Left out when the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
