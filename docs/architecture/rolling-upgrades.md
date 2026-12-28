@@ -25301,16 +25301,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored shape changes; wire change: `ttl_seconds` on `memory.record.write`). N's
       `memory.record.query` with no time field serves no record whose `valid_to` has
       passed, and with `known_as_of` none whose `valid_to` had passed by that time; a
-      record write of the key folds nothing of such a record and reads it as none for
-      `if_record_version`, and still supersedes it. N stores `valid_to` as the write time
-      plus `ttl_seconds`, and refuses a write that sends both with 422. N-1 serves such a
-      record as current, folds onto it and answers 409 `PRECONDITION_FAILED` to an
-      `if_record_version: "absent"` write over it. It reads no `ttl_seconds`: it names the
-      field in `ignored_args` and stores the record with no end, so a record written that
-      way on N-1 never ends. While both builds serve, a client that needs a record to end
-      sends `valid_to`, which both builds store, and a read on N-1 still serves the record
-      past it. Both builds write and read the same rows, so nothing waits for the fleet.
-      **Rollback**: N-1 serves records past their `valid_to` again; no step is needed.
+      links read shows no finding of such a record and `knowledge.links.confirm` answers
+      404 for it; a record write of the key folds nothing of it and reads it as none for
+      `if_record_version`, and still supersedes it. A requirement, hypothesis, experiment
+      or decision record stays current for its writes whatever its `valid_to`, as the
+      kind's reads serve it. N stores `valid_to` as the write time plus `ttl_seconds`, and
+      refuses with 422 a write that sends both or that sends `ttl_seconds` for one of those
+      kinds. N-1 serves such a record as current, shows its finding, folds onto it and
+      answers 409 `PRECONDITION_FAILED` to an `if_record_version: "absent"` write over it.
+      It reads no `ttl_seconds`: it names the field in `ignored_args` and stores the record
+      with no end, so a record written that way on N-1 never ends. `APPLIED_FIELDS` names
+      the field, so the SDKs raise `NotAppliedError` with `stored` true for such a write.
+      While both builds serve, a client that needs a record to end sends `valid_to`, which
+      both builds store, and a read on N-1 still serves the record past it. Both builds
+      write and read the same rows, so nothing waits for the fleet. **Rollback**: N-1
+      serves records past their `valid_to` again; no step is needed.
       `tests/unit/test_record_ttl.py` and `tests/unit/test_record_write_cas.py` check N's
       side; the mixed-version gate does not check this rule.
 

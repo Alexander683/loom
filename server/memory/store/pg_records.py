@@ -1028,23 +1028,28 @@ async def head(
 
 
 async def scoped_heads(
-    org: str, refs: Collection[tuple[str, str, str]], label: label_scope.LabelScope
+    org: str,
+    refs: Collection[tuple[str, str, str]],
+    label: label_scope.LabelScope,
+    *,
+    ended: bool = False,
 ) -> list[dict[str, Any]]:
     """The head of each (namespace, schema_name, memory_key) of `refs` that `label` admits,
     judged as a record write judges the head it folds onto: by its writer's memory row at
-    the key (`_WRITER_LABEL`), whatever label it was published with. Each comes with its
-    record id, writer, JSON, the class it stores (`source_class`, '' for a head an older
-    build wrote) and that row's removal entries (`reach_removed`). A key with none, or one
-    Postgres cannot store, is absent."""
+    the key (`_WRITER_LABEL`), whatever label it was published with, and whose `valid_to`
+    has not passed unless `ended`. Each comes with its record id, writer, JSON, the class it
+    stores (`source_class`, '' for a head an older build wrote) and that row's removal
+    entries (`reach_removed`). A key with none, or one Postgres cannot store, is absent."""
     wanted = sorted({k for k in refs if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []
+    held = "" if ended else " AND (r.valid_to IS NULL OR r.valid_to > now())"
     rows = await pg.fetch(
         "SELECT DISTINCT ON (r.namespace, r.schema_name, r.memory_key) r.namespace, "
         "r.schema_name, r.memory_key, r.record_id::text AS rid, r.identity_agent, r.user_id, "
         f"r.session_id, r.record_json, r.source_class, w.* FROM loom.records r {_WRITER_LABEL} "
         "WHERE r.org = $1 AND (r.namespace, r.schema_name, r.memory_key) "
-        "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
+        f"IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])){held} "
         "ORDER BY r.namespace, r.schema_name, r.memory_key, r.version DESC",
         org,
         *([k[i] for k in wanted] for i in range(3)),
@@ -1145,7 +1150,7 @@ async def heads_by_ids(
     holds, one whose writer's row the request's label scope leaves out, or one whose
     `valid_to` has passed, is not answered: the scan judged the record by the label its
     published version carries, which a version published before its writer's row took a
-    removal lacks, and by the projection, which can lag the head."""
+    removal lacks, and tested its end before this read, on ClickHouse's clock."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}

@@ -201,9 +201,10 @@ async def target_records(
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
-    with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides."""
+    with none is absent, and so is one whose record the scope hides, whose record's
+    `valid_to` has passed, or that only the namespace's derived shadow holds. With
+    `for_write`, the namespaces' own records whatever the request's label scope hides or
+    their `valid_to`."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -775,7 +776,15 @@ def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
     """Refuse a field a record op sets: a hypothesis record's stated status, which is
     `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
     its token, and which outranks every earlier experiment (the record keeps the one its
-    writer stated); and an experiment record's assessment id."""
+    writer stated); and an experiment record's assessment id. A record of a kind takes no
+    `ttl_seconds` either: the kind's reads serve it whatever its end (`_current`)."""
+    if input.ttl_seconds is not None and input.schema_name in KINDS:
+        raise ValidationError(
+            f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
+            "whatever its end",
+            reason="field_not_allowed",
+            field="ttl_seconds",
+        )
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -952,7 +961,7 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
-    served = None if pair is None else _unexpired(pair.served)
+    served = None if pair is None else _current(input, pair.served)
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
     # served under the derived shadow is superseded unfolded, so none of its fields
@@ -1196,7 +1205,7 @@ async def _write_in_postgres(
     def build(
         prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
     ) -> pg_records.Written:
-        survivor = _unexpired(_served_head(prior, scope))
+        survivor = _current(input, _served_head(prior, scope))
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
@@ -1313,12 +1322,15 @@ def _served_head(
     return head if label_scope.admits(head, scope) else None
 
 
-def _unexpired(record: ActiveRecord | None) -> ActiveRecord | None:
-    """The key's active record a write is served, `record`, while its `valid_to` has not
-    passed; None once it has, as a read with no time field serves it no more
-    (`record_query._unexpired`). The write folds nothing of it and `if_record_version`
-    reads the key as holding none, but still supersedes it."""
-    return None if record is None or past_end(None, record.valid_to) else record
+def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, while its `valid_to`
+    has not passed; None once it has, as a read with no time field serves it no more
+    (`record_query._holds_at`). The write folds nothing of it and `if_record_version`
+    reads the key as holding none, but still supersedes it. A record of a kind stays
+    current whatever its `valid_to`, as the kind's reads and ops serve it."""
+    if record is None or input.schema_name in KINDS:
+        return record
+    return None if past_end(None, record.valid_to) else record
 
 
 def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:

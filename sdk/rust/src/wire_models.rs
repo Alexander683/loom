@@ -3825,6 +3825,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
             ("if_record_version", ""),
+            ("ttl_seconds", ""),
             ("audience", "audience"),
         ],
     ),

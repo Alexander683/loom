@@ -211,7 +211,8 @@ class MemoryRecordWriteInput(LabelFields, PerItemInput, AudienceInput):
     # When the fact stops being true, between 1970 and 2106; None = open-ended.
     valid_to: RecordTime | None = None
     # Seconds from the write until the record ends, 60 to ten years, sent instead of
-    # `valid_to`: the server stores `valid_to` as the write time plus this. None = no end.
+    # `valid_to` and refused for a requirement, hypothesis, experiment or decision record:
+    # the server stores `valid_to` as the write time plus this. None = no end.
     ttl_seconds: int | None = Field(default=None, ge=60, le=3650 * 86_400)
     # The `version` memory.record.query served for the key's active record, or "absent"
     # for a key it served none: the write is refused 409 PRECONDITION_FAILED when the
@@ -268,14 +269,16 @@ class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # Supersession is a field-level fold, not a whole-record replace:
     # {agreed, filled_from_prior, added, unioned,
     # changed:[{field, prior, incoming}]} against the record this write
-    # superseded; empty when there was none. `filled_from_prior` names the
+    # folded onto; empty when there was none. `filled_from_prior` names the
     # fields the incoming record left empty and the stored record kept from
     # its predecessor; `changed` are the real disagreements, also written
     # to loom.memory_record_conflicts (memory.record.conflicts lists them).
     fold: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
-    # The key's previously active record, now `superseded`; empty when there was none.
+    # The record this write folded onto, now `superseded`; empty when there was none, as
+    # when the key's active record had passed its `valid_to`.
     superseded_record_id: str = ""
-    # Field disagreements with the superseded record written to the conflicts table.
+    # Field disagreements with the record this write folded onto, written to the conflicts
+    # table.
     conflicts: int = 0
     # The lead link the record asserts when its schema declares `link`; left out otherwise,
     # and when a later write of the key stored its record first, which links the key.

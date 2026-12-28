@@ -2,7 +2,8 @@
 as the write time plus that many seconds, and memory.record.query serves no record past it,
 with no time field and at a record time, while a read about a world time inside its
 interval still does. The check of the records whose writer's row the request may not read
-keeps judging a record past its end."""
+keeps judging a record past its end. A record of a kind takes no `ttl_seconds`, and its
+writes keep serving it past its `valid_to`, as the kind's reads do."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import pytest
 from pydantic import ValidationError as ModelError
 
 from server.core import label_scope, pg
+from server.core.errors import ValidationError
 from server.core.past_time import record_bound_ns
 from server.memory.api.models_records import (
     MemoryRecordQueryInput,
@@ -20,7 +22,8 @@ from server.memory.api.models_records import (
     RecordPredicate,
 )
 from server.memory.app import records
-from server.memory.store import pg_records, record_query
+from server.memory.domain.record_kinds import KINDS
+from server.memory.store import ActiveRecord, pg_records, record_query
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 _LABEL = label_scope.LabelScope(("notes",))
@@ -122,18 +125,8 @@ def test_a_query_at_a_record_time_serves_no_record_ended_by_then() -> None:
     assert "fromUnixTimestamp64Nano" not in sql and params["as_of"] == world
 
 
-def test_the_hidden_check_still_reads_a_record_past_its_valid_to() -> None:
-    """Fails when the check of the records whose writer's memory row the request may not
-    read leaves out a record past its end: memory.record.history and a read about a world
-    time inside its interval still serve it, so its writer's row must still hide it."""
-    assert "valid_to" not in record_query._ACTIVE_WRITERS
-
-
-async def test_under_postgres_the_head_read_serves_no_head_past_its_valid_to(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the Postgres hydration of memory.record.query serves a head whose
-    `valid_to` has passed: the scan read the projection, which can lag the head."""
+def _sent_to_postgres(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each statement a Postgres read sends, answered with no rows."""
     sent: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -142,8 +135,63 @@ async def test_under_postgres_the_head_read_serves_no_head_past_its_valid_to(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
+    return sent
+
+
+_HEAD_HOLDS_NOW = "AND (r.valid_to IS NULL OR r.valid_to > now())"
+
+
+async def test_under_postgres_the_head_read_serves_no_head_past_its_valid_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres hydration of memory.record.query serves a head whose
+    `valid_to` has passed: the scan tested the end before this read, on ClickHouse's
+    clock."""
+    sent = _sent_to_postgres(monkeypatch)
     await pg_records.heads_by_ids("acme", "notes", ["22222222-2222-2222-2222-222222222222"])
-    assert "AND (r.valid_to IS NULL OR r.valid_to > now())" in sent[0]
+    assert _HEAD_HOLDS_NOW in sent[0]
+
+
+async def test_under_postgres_a_finding_read_serves_no_head_past_its_valid_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a links read or a confirmation is served a finding's head whose
+    `valid_to` has passed, or when the record write that stored it no longer reads it."""
+    sent = _sent_to_postgres(monkeypatch)
+    refs = [("notes", "finding", "k")]
+    await pg_records.scoped_heads("acme", refs, _LABEL)
+    await pg_records.scoped_heads("acme", refs, _LABEL, ended=True)
+    assert _HEAD_HOLDS_NOW in sent[0] and _HEAD_HOLDS_NOW not in sent[1]
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_a_kind_record_takes_no_ttl_seconds(kind: str) -> None:
+    """Fails when memory.record.write stores an end on a record of a kind, whose reads
+    serve it whatever its end; one sent with `valid_to` is stored as before."""
+    with pytest.raises(ValidationError) as refused:
+        records._refuse_server_fields(_write(schema_name=kind, ttl_seconds=60))
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "field_not_allowed",
+        "ttl_seconds",
+    )
+    records._refuse_server_fields(_write(schema_name=kind, valid_to=datetime(2020, 1, 1)))
+
+
+@pytest.mark.parametrize(("schema", "current"), [("contact", False), ("hypothesis", True)])
+def test_a_write_is_served_a_kind_record_past_its_valid_to(schema: str, current: bool) -> None:
+    """Fails when a write reads a kind's record past its `valid_to` as none, which the
+    kind's reads still serve: a hypothesis would lose its stated status, an experiment its
+    assessment id, and the kind op would answer that it superseded nothing. Any other
+    record past its end reads as none."""
+    ended = ActiveRecord(
+        "22222222-2222-2222-2222-222222222222",
+        None,
+        "{}",
+        datetime(2020, 1, 1),
+        valid_to=datetime(2020, 6, 1),
+    )
+    served = records._current(_write(schema_name=schema), ended)
+    assert served is (ended if current else None)
 
 
 # ---------------------------------------------------------------- on clickhouse-local
@@ -213,3 +261,16 @@ def test_on_clickhouse_a_read_about_a_world_time_inside_a_records_interval_serve
     sql, params = record_query._build_record_query_at(_query(), _K, world, _LABEL)
     found = run([ddl("memory_record_versions"), insert], sql, params)
     assert [r["rid"] for r in found] == ([_rid(1)] if served else [])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_on_clickhouse_the_hidden_check_still_reads_a_record_past_its_valid_to() -> None:
+    """Fails when the check of the records whose writer's memory row the request may not
+    read leaves out a record past its end: memory.record.history and a read about a world
+    time inside its interval still serve it, so its writer's row must still hide it."""
+    rows = [_values(1, "now() - INTERVAL 1 HOUR"), _values(2, "NULL")]
+    insert = f"INSERT INTO loom.memory_records ({_COLUMNS}) VALUES {', '.join(rows)}"
+    params: dict[str, Any] = {"org": "acme", "ids": [_rid(1), _rid(2)]}
+    sql = record_query._ACTIVE_WRITERS.replace("/*records*/", "record_id IN {ids:Array(UUID)}")
+    found = run([ddl("memory_records"), insert], label_scope.fill(sql, _LABEL, params), params)
+    assert sorted(r["rid"] for r in found) == [_rid(1), _rid(2)]
