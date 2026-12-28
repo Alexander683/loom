@@ -32,14 +32,15 @@ _ORDER_HINT = re.compile(
     rf"(?:{_DECIDE}|changes?|preserves?|reverses?|alters?) (?:the |their |its )?order|"
     r"order (?:by|set|chosen|controlled|determined))\b"
 )
-# Limit the noun to the formatter's immediate complement. A later
-# "in the same order" still describes the result. Unlike a plural
-# noun, the verb in "for the class orders labels" has a direct object.
+# Selecting a formatter for orders makes the formatter an object.
+# If it is the subject, keep the full predicate, including "keeps the order".
+_FORMAT_OBJECT = re.compile(
+    r"\b(?!(?:is|are|was|were|do|does|did|can|could|will|would|should|may|might|must)\b)"
+    r"[a-z]+ +(?:a|the|its|their) +$"
+)
 _ORDER_NOUN = re.compile(
-    r" +(?:for|of) +(?:orders?\b|"
-    r"(?:(?!(?:can|could|do|does|did|may|might|must|shall|should|will|would|not|never|to|and|"
-    r"that|which|in|by|with)\b)\w+ +){1,4}"
-    r"(?:order\b|orders(?=[?.;, ]*$| +(?:in|by|of|from|with|on|at|for|to|under|that|which)\b)))"
+    r" +(?:for|of) +(?:(?:the|an?) +)?"
+    r"(?:(?!(?:the|an?|their|its|to|and|that|which|in|by|with)\b)[\w-]+ +){0,4}?orders?\b"
 )
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
@@ -170,7 +171,7 @@ def _location_head(text: str) -> bool:
 
 def _requests(prose: str) -> Iterator[str]:
     """A report can qualify both requests. A modifier in one cannot qualify the other."""
-    if pair := paired_locations(prose):
+    if (pair := paired_locations(prose)) and _location_head(pair.second):
         for step in (pair.first, pair.second):
             yield f"{pair.report} {step}"
         return
@@ -184,10 +185,12 @@ def _requests(prose: str) -> Iterator[str]:
     for text in scopes:
         start = 0
         for first, second in pairwise(_QUESTION.finditer(text)):
+            if not _location_head(text[second.start() :]):
+                continue
             # Keep a lead-in like "and in the other class, which ..." together.
             gap = text[first.end() : second.start()]
             join = max(gap.rfind(" and "), gap.rfind("; "))
-            if join < 0 and _location_head(text[second.start() :]):
+            if join < 0:
                 join = gap.rfind(", ")
             if join >= 0:
                 end = first.end() + join
@@ -204,7 +207,11 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
             return True
         # The word "order" alone is enough to rule out a filename guess.
         tail = text[formatter.end() :]
-        if named and (noun := _ORDER_NOUN.match(tail)):
+        if (
+            named
+            and _FORMAT_OBJECT.search(text[: formatter.start()])
+            and (noun := _ORDER_NOUN.match(tail))
+        ):
             tail = tail[noun.end() :]
         return bool(re.search(r"\borders?\b", tail))
 

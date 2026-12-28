@@ -519,6 +519,11 @@ def test_embedded_questions_and_missing_targets_cannot_establish_two_locations()
         "Which formatter displays ParcelItem label_names in their original order?",
         "Which formatter for the ParcelItem emits label_names in the same order?",
         "Which formatter for the ParcelItem sets the order of label_names?",
+        "Which formatter for the ParcelItem keeps the order of label_names?",
+        "Which formatter for the ParcelItem keeps their order when formatting label_names?",
+        "Where does the formatter for the ParcelItem order label_names?",
+        "Where is the formatter for the ParcelItem that orders label_names?",
+        "Which formatter for the ParcelItem orders the label_names in reverse?",
         "Which formatter for the ParcelItem preserves the order of label_names?",
         "Where is the formatter for customer orders that sorts the ParcelItem label_names?",
         "Where is the formatter for customer orders that orders the ParcelItem label_names?",
@@ -885,17 +890,40 @@ def test_a_relative_clause_can_qualify_the_formatter(verb: str) -> None:
         "the order of goods",
         "customer orders with tracking codes",
         "orders placed yesterday",
+        "customer orders placed yesterday",
+        "pending customer orders sent by mail",
+        "cancelled orders booked last year",
         "orders from a customer",
     ],
 )
-def test_a_formatter_can_target_business_orders(object_name: str) -> None:
+@pytest.mark.parametrize("article", ["a", "the"])
+def test_a_formatter_can_target_business_orders(object_name: str, article: str) -> None:
     _check_locations(
         {
             _PATH: "class InvoiceBuilder:\n    def select_formatter(self): pass\n",
             "lib/sales.py": "class OrderService:\n    def send_receipt(self): pass\n",
         },
-        f"Where does InvoiceBuilder select a formatter for {object_name} "
+        f"Where does InvoiceBuilder select {article} formatter for {object_name} "
         "and where does OrderService send the receipt?",
+    )
+
+
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "for labels and notes, which sorts them",
+        "for labels and notes, which orders them",
+        "for labels, notes and package numbers, which rearranges them",
+        "for labels and notes which keeps them and which sorts them",
+    ],
+)
+def test_a_join_inside_the_object_cannot_split_a_relative_clause(modifier: str) -> None:
+    _check("class Other: pass\n", f"Where is the revision formatter {modifier}?", reads=0)
+    _check(
+        "class InvoiceBuilder: pass\n",
+        f"Where is the InvoiceBuilder formatter {modifier} for OrderService?",
+        rival="class OrderService: pass\n",
+        reads=0,
     )
 
 
