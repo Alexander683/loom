@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call, unlabelled
+from tests.unit._assistant_script import passing_check, tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -1381,7 +1381,7 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
             async for _ in agent.run(
-                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader", check=passing_check
             ):
                 pass
         return state
@@ -1471,7 +1471,7 @@ async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_repla
         return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
-    entry = SimpleNamespace(repo="acme/uploads")
+    entry = SimpleNamespace(remote_repo="acme/uploads")
     monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
     monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
     monkeypatch.setattr(closing, "_readable", readable)
