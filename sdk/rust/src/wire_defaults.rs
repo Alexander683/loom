@@ -16385,6 +16385,38 @@ fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
 fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_vector_search_report_entry_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_report_entry_pending_build() -> Option<VectorSearchReportEntryPendingBuild>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_graph_refused() -> Option<VectorSearchReportEntryGraphRefused>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_recommended() -> Vec<VectorSearchReportEntryRecommendedItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_entry_cost() -> Option<BuildEstimate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_flags() -> Vec<VectorSearchReportEntryFlagsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_output_entries() -> Vec<VectorSearchReportEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_output_last_pass_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_class_status_exact_tables() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -16513,6 +16545,27 @@ fn default_scope_status_refused() -> std::collections::HashMap<String, String> {
 }
 fn default_scope_status_warnings() -> Vec<ScopeWarning> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_scope_threshold_pending_build() -> Option<ScopeThresholdPendingBuild> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_threshold_graph_refused() -> Option<ScopeThresholdGraphRefused> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_threshold_binding() -> Option<ScopeThresholdBinding> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_threshold_recommended() -> Vec<ScopeThresholdRecommendedItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_scope_threshold_filtered_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_threshold_flags() -> Vec<ScopeThresholdFlagsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_scope_status_threshold() -> Option<ScopeThreshold> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_class_status_scopes() -> Vec<ScopeStatus> {
     serde_json::from_str("[]").expect("schema default")
