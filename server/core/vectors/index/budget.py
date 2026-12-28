@@ -257,6 +257,11 @@ class Flights:
         self.by_org[org] += 1
 
 
+# The values of an `ivf` build row that holds a slot: training, filling, rewriting or
+# checking its clusters.
+IVF_IN_FLIGHT: Final = (vi.CLUSTERING, vi.VERIFYING)
+
+
 def in_flight(state: IndexState) -> bool:
     """Whether the build holds a slot: it is building a graph that has never been
     ready, or training, filling or checking the clusters of an `ivf` copy. A ready
@@ -265,7 +270,7 @@ def in_flight(state: IndexState) -> bool:
     if state.move() is not None:
         return False
     if state.method == vi.IVF:
-        return state.build in (vi.CLUSTERING, vi.VERIFYING)
+        return state.build in IVF_IN_FLIGHT
     return state.asks_graph() and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
 
 

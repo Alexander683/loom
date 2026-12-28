@@ -25,10 +25,11 @@ from __future__ import annotations
 from typing import Final
 
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.router_cache import RouterCache
+from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 # The centroids this process keeps, in bytes. A generation holds at most
@@ -41,10 +42,13 @@ ROUTER_CACHE_BYTES: Final = 1 << 30
 Key = tuple[str, str, str, str]
 
 _routers: RouterCache[Key, ivf.Centroids] = RouterCache(
-    "knowledge.ivf_routers",
-    maxsize=4096,
-    weigh=lambda c: int(c.matrix.nbytes),
-    maxweight=ROUTER_CACHE_BYTES,
+    TtlCache(
+        ROUTER_CACHE_SECONDS,
+        name="knowledge.ivf_routers",
+        maxsize=4096,
+        weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
+        maxweight=ROUTER_CACHE_BYTES,
+    )
 )
 
 

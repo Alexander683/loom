@@ -684,11 +684,20 @@ async def pass_flights(
     refused: list[str] | None,
 ) -> budget.Flights:
     """The builds in flight of the orgs that take work: those the build rows of every
-    index hold (`states`, the plane's, and `others`)."""
+    index hold (`states`, the plane's, and `others`), and the `ivf` builds under way that
+    each index's plane runs apart from its units (`IndexSpec.side_builds`)."""
     every = {**others, plane.spec: states}
-    return budget.flights(
+    found = budget.flights(
         s for held in every.values() for s in held if org_registry.takes_work(s.org, refused)
     )
+    for spec in every:
+        if not spec.side_builds:
+            continue
+        for row in await index_state.read_slots(spec, list(spec.side_builds)):
+            org = str(row["org"])
+            if row["value"] in budget.IVF_IN_FLIGHT and org_registry.takes_work(org, refused):
+                found.take(org)
+    return found
 
 
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:

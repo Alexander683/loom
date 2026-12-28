@@ -482,6 +482,8 @@ class _CH:
             return []  # the clusters' upkeep: an `hnsw` build holds none of its slots
         if sql == _UPKEEP_SLOTS and set(p["slots"]) == set(shadow_clusters.SLOTS):
             return []  # no shadow is clustered
+        if sql == _UPKEEP_SLOTS and p["slots"] == list(DOCUMENT_INDEX.side_builds):
+            return []  # the builds in flight: no shadow's build is under way
         if sql == repo.LOAD_PROBE_STAGING:
             own = (p["of_uri"], p["of_idx"], p["of_v"])
             staged = self.staging.get(scope, [])

@@ -20,11 +20,12 @@ from __future__ import annotations
 from typing import Final
 
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
 from server.core.vectors.index.domain import IndexSpec
-from server.core.vectors.index.router_cache import RouterCache
+from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 
 # The centroids this process keeps, in bytes (`ivf_routers.ROUTER_CACHE_BYTES`).
 # not a setting: a process memory bound
@@ -34,10 +35,13 @@ ROUTER_CACHE_BYTES: Final = 1 << 29
 Key = tuple[str, str, str, str, str, str, str]
 
 _routers: RouterCache[Key, ivf.Centroids] = RouterCache(
-    "core.copy_routers",
-    maxsize=4096,
-    weigh=lambda c: int(c.matrix.nbytes),
-    maxweight=ROUTER_CACHE_BYTES,
+    TtlCache(
+        ROUTER_CACHE_SECONDS,
+        name="core.copy_routers",
+        maxsize=4096,
+        weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
+        maxweight=ROUTER_CACHE_BYTES,
+    )
 )
 
 

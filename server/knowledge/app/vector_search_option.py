@@ -118,7 +118,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -520,23 +520,13 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     )
     index = docs.index
     built = index.detail if index.detail.get("method") == vi.IVF else {}
-    build = index.build if built else ""
-    reason = str(built.get("reason") or "") if build in (vi.READY, vi.FAILED) else ""
-    waiting = int(built.get(vector_ivf_build.WAITING) or 0)
-    if build in (vi.CLUSTERING, vi.VERIFYING) and waiting:
-        reason = rules.REASON_DELETES_PENDING
-    # The serving generation's recall, or that of a check under way or failed: a ready
-    # build's is the generation's it served, which a user erasure may have deleted.
-    checked = served or (built if build != vi.READY else {})
+    reason, checked, facts = _ivf_build(
+        index.build if built else "", built, served, read=rules.ivf_read(generation)
+    )
     clusters = int(served["clusters"]) if served.get("clusters") else None
     band = (rows.get(methods.TABLE_SLOT) or {}).get("detail") or {}
     out: dict[str, Any] = {
-        "detail_facts": {
-            "recall": built.get("recall"),
-            "floor": vi.RECALL_FLOOR_METHOD,
-            "read": rules.ivf_read(generation) if build == vi.FAILED else "",
-            "deletes": f"{waiting:,}",
-        },
+        "detail_facts": facts,
         "recall": _recall(checked.get("recall")),
         "clusters": clusters,
         "generation": generation,
@@ -558,9 +548,33 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
             band_held_by=str(band.get("band_held_by") or ""),
         ),
     }
-    if reason in _IVF_REASONS:
+    if reason:
         out["reason"] = reason
     return out
+
+
+def _ivf_build(
+    build: str, built: Mapping[str, Any], served: Mapping[str, Any], *, read: str
+) -> tuple[str, Mapping[str, Any], dict[str, Any]]:
+    """What an `ivf` scope's build row (`build`, and `built`, its detail when it names
+    `ivf`, else {}) and the record of its serving generation (`served`) say: the build's
+    reason of `_IVF_REASONS` ('' for none), why the copy is read as one cluster, why the
+    build failed or what it waits for; the record whose recall the scope reports, the
+    serving generation's, or that of a check under way or failed (a ready build's is
+    the generation's it served, which a user erasure may have deleted); and the
+    reason's detail facts, with `read`, what searches read, for a failed build."""
+    reason = str(built.get("reason") or "") if build in (vi.READY, vi.FAILED) else ""
+    waiting = int(built.get(vector_ivf_build.WAITING) or 0)
+    if build in budget.IVF_IN_FLIGHT and waiting:
+        reason = rules.REASON_DELETES_PENDING
+    facts = {
+        "recall": built.get("recall"),
+        "floor": vi.RECALL_FLOOR_METHOD,
+        "read": read if build == vi.FAILED else "",
+        "deletes": f"{waiting:,}",
+    }
+    checked = served or (built if build != vi.READY else {})
+    return (reason if reason in _IVF_REASONS else ""), checked, facts
 
 
 async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
@@ -588,20 +602,14 @@ async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
     served = row["detail"] if generation else {}
     held = rows.get(methods.SHADOW_BUILD_SLOT) or {}
     built = held["detail"] if held and held["detail"].get("method") == vi.IVF else {}
-    build = str(held["value"]) if built else ""
-    reason = str(built.get("reason") or "") if build in (vi.READY, vi.FAILED) else ""
-    waiting = int(built.get(vector_ivf_build.WAITING) or 0)
-    if build in (vi.CLUSTERING, vi.VERIFYING) and waiting:
-        reason = rules.REASON_DELETES_PENDING
-    # The serving generation's recall, or that of a check under way or failed.
-    checked = served or (built if build != vi.READY else {})
+    reason, checked, facts = _ivf_build(
+        str(held["value"]) if built else "",
+        built,
+        served,
+        read=rules.ivf_read(generation, label_sets=True),
+    )
     out: dict[str, Any] = {
-        "detail_facts": {
-            "recall": built.get("recall"),
-            "floor": vi.RECALL_FLOOR_METHOD,
-            "read": rules.ivf_read(generation, label_sets=True) if build == vi.FAILED else "",
-            "deletes": f"{waiting:,}",
-        },
+        "detail_facts": facts,
         "recall": _recall(checked.get("recall")),
         "clusters": int(served["clusters"]) if served.get("clusters") else None,
         "generation": generation,
@@ -613,7 +621,7 @@ async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
             probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0))
         ),
     }
-    if reason in _IVF_REASONS:
+    if reason:
         out["reason"] = reason
     return out
 
