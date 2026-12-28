@@ -320,6 +320,8 @@ def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> 
 @pytest.mark.parametrize(
     "lead",
     [
+        "My request is for the TicketLog file, but the UI is optional. ",
+        "My primary target is TicketLog, but the UI is optional. ",
         "The TicketLog reports are needed. ",
         "The TicketLog reports are to be provided. ",
         "The TicketLog reports are required as well. ",
@@ -339,6 +341,13 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
 @pytest.mark.parametrize(
     "question",
     [
+        "Can you show me both the part of AccountData that loads the balance "
+        "as well as the log writer?",
+        "Which file contains the AccountData balance check together with the log writer?",
+        "Where does AccountData load the balance as well as the printer?",
+        "Where does AccountData load the balance from the first class?",
+        "Can you show me the part of AccountData that loads the balance together with the first "
+        "class?",
         "Which file contains the AccountData method and the previous class?",
         "Which file contains the AccountData method and its callers?",
         "Where does AccountData load the balance and where is it printed?",

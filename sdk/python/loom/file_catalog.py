@@ -84,9 +84,18 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         or _OTHER_OWNER.search(question.text)
         or class_request(lead.text)
         or re.search(
-            r"\b(?:also|another|too|together|both|each|plus|alongside|only include|"
-            r"requested|please|additionally|should|must|want|require|desired|"
-            r"previous|instead|excluding|except|neither|nor|references?|callers?|callees?)\b",
+            r"\b(?:also|another|too|together|both|each|plus|alongside|as well as|"
+            r"in addition|including|besides|with the|along with|followed by|as well|"
+            r"additionally|previous|instead|excluding|except|neither|nor|references?|"
+            r"callers?|callees?|targets?|outputs?|results?|sources?|definitions?|"
+            r"modules?|locations?|methods?|paths to|path (?:of|to)|implementations?)\b",
+            lead.text + " " + question.text,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:files?|"
+            r"classes|optional|"
+            r"asked|ask|answer|question|request)\b",
             lead.text,
             re.I,
         )
@@ -97,7 +106,7 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
     report = lead.text.replace(", but ", " but ")
     report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
     if not simple_report(report) or re.search(
-        r"\b(?:that|which|whose|who|then|and|or|not|never|needed|included|shown)\b", report, re.I
+        r"\b(?:that|which|whose|who|then|and|or|not|never)\b", report, re.I
     ):
         return False
     contrast = report.split(" but ")
@@ -131,9 +140,8 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             return False
         action = match[1]
     return not re.search(
-        r"\b(?:and|or|but|then|also|another|both|plus|alongside|not|never|no|"
-        r"where|which|what|how|why|who|else|other|files?|paths?|classes?|modules?|"
-        r"references?|callers?|callees?|definitions?|implementations?|previous|that class)\b",
+        r"\b(?:and|or|but|then|too|not|never|no|"
+        r"where|which|what|how|why|who|else|other|files?|paths?|class(?:es)?)\b",
         action,
         re.I,
     )
