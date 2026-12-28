@@ -3777,6 +3777,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("owner", ""),
             ("since", ""),
             ("until", ""),
+            ("kept_only", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
         ],
@@ -5009,6 +5010,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.synthesize",
     "knowledge.vector_search_report",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "namespace.list",
     "org.create",
     "org.delete",
@@ -5890,6 +5893,8 @@ pub struct KeptCount {
     pub count: Integer,
     #[serde(default = "default_kept_count_capped")]
     pub capped: bool,
+    #[serde(default = "default_kept_count_namespaces")]
+    pub namespaces: Integer,
     #[serde(default = "default_kept_count_link")]
     pub link: String,
 }
@@ -44455,6 +44460,15 @@ pub struct ConversationGetOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ConversationGetInputMode {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "sketch")]
+    Sketch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ConversationGetInputOrder {
     #[serde(rename = "asc")]
     Asc,
@@ -44537,6 +44551,12 @@ pub struct ConversationGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mode: Option<ConversationGetInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_chars: Option<Integer>,
     #[serde(
         default,
@@ -44588,6 +44608,7 @@ impl ConversationGetInput {
             thread_id: None,
             r#ref: None,
             window: None,
+            mode: None,
             max_chars: None,
             include_messages: None,
             limit: None,
@@ -44666,6 +44687,10 @@ impl ConversationGetInput {
     }
     pub fn window(mut self, window: impl Into<Integer>) -> Self {
         self.window = Some(window.into());
+        self
+    }
+    pub fn mode(mut self, mode: ConversationGetInputMode) -> Self {
+        self.mode = Some(mode);
         self
     }
     pub fn max_chars(mut self, max_chars: impl Into<Integer>) -> Self {
@@ -53817,6 +53842,8 @@ pub struct SpeakerNameSuggestion {
     pub label: String,
     pub sources: Vec<SpeakerSuggestionSource>,
     pub sample_turn: String,
+    #[serde(default = "default_speaker_name_suggestion_upstream_id")]
+    pub upstream_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53876,6 +53903,8 @@ pub struct SpeakerNamingDecision {
 pub enum SpeakerMatchedIdStep {
     #[serde(rename = "email")]
     Email,
+    #[serde(rename = "directory")]
+    Directory,
     #[serde(rename = "slack_id")]
     SlackId,
     #[serde(rename = "supplied")]
@@ -116777,6 +116806,12 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub kept_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub deleted_only: Option<bool>,
     #[serde(
         default,
@@ -116848,6 +116883,7 @@ impl MemoryListInput {
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
+            kept_only: None,
             deleted_only: None,
             fields: None,
             known_version: None,
@@ -117096,6 +117132,10 @@ impl MemoryListInput {
     }
     pub fn undecided_only(mut self, undecided_only: bool) -> Self {
         self.undecided_only = Some(undecided_only);
+        self
+    }
+    pub fn kept_only(mut self, kept_only: bool) -> Self {
+        self.kept_only = Some(kept_only);
         self
     }
     pub fn deleted_only(mut self, deleted_only: bool) -> Self {
@@ -124648,6 +124688,17 @@ impl ChangedFile {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputExtractProfile {
+    #[serde(rename = "balanced")]
+    Balanced,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "compact")]
+    Compact,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
@@ -124767,6 +124818,12 @@ pub struct MemorySetFromMessagesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub extract_profile: Option<Option<MemorySetFromMessagesInputExtractProfile>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub judge_extraction: Option<bool>,
@@ -124882,6 +124939,7 @@ impl MemorySetFromMessagesInput {
             count_user_corrections: None,
             served_keys: None,
             max_tokens: None,
+            extract_profile: None,
             judge_extraction: None,
             record_schema: None,
             memory_key: None,
@@ -124976,6 +125034,17 @@ impl MemorySetFromMessagesInput {
     }
     pub fn max_tokens(mut self, max_tokens: impl Into<Integer>) -> Self {
         self.max_tokens = Some(max_tokens.into());
+        self
+    }
+    pub fn extract_profile(
+        mut self,
+        extract_profile: MemorySetFromMessagesInputExtractProfile,
+    ) -> Self {
+        self.extract_profile = Some(Some(extract_profile));
+        self
+    }
+    pub fn extract_profile_null(mut self) -> Self {
+        self.extract_profile = Some(None);
         self
     }
     pub fn judge_extraction(mut self, judge_extraction: bool) -> Self {
@@ -172053,6 +172122,9 @@ fn default_kept_count_count() -> Integer {
 fn default_kept_count_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_kept_count_namespaces() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_kept_count_link() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -180840,6 +180912,9 @@ fn default_speaker_preview_namespace_documents_more() -> Integer {
 }
 fn default_speaker_unchecked_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_name_suggestion_upstream_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_title_decisions_citing() -> Integer {
     serde_json::from_str("0").expect("schema default")
