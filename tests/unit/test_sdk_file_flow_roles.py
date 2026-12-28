@@ -519,6 +519,10 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
         "self.headers = payload; payload.clear()",
         'self.headers = payload; payload["billing"] = None',
         "self.headers = dict(billing=None)",
+        "payload = {}; self.headers = dict(payload)",
+        "payload.clear(); self.headers = dict(payload)",
+        "self.headers = dict(payload); owner = self; owner.headers.clear()",
+        "self.headers = dict(payload); alias, = (self.headers,); alias.clear()",
         'self.headers |= {"billing": None}',
     ]:
         changed = billing.replace(

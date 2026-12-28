@@ -444,10 +444,19 @@ def _stops(step: ast.stmt) -> bool:
 
 
 def _invalidated(
-    node: ast.AST, parameters: frozenset[str], initializers: set[ast.AST]
+    node: ast.AST, parameters: frozenset[str], initializers: dict[ast.Attribute, ast.Name]
 ) -> tuple[str, str] | None:
     """Only trust a direct lookup on an input with no competing source."""
     match node:
+        case ast.Assign(_, ast.Name("self")) | ast.AnnAssign(_, _, ast.Name("self")):
+            return "", ""
+        case ast.Tuple(values, ast.Load()) | ast.List(values, ast.Load()):
+            if any(
+                _name(value) == "self"
+                or (isinstance(value, ast.Attribute) and _name(value.value) == "self")
+                for value in values
+            ):
+                return "", ""
         case ast.Assign(_, ast.Attribute(ast.Name("self"), attr)) | ast.AnnAssign(
             _, _, ast.Attribute(ast.Name("self"), attr)
         ):
@@ -470,8 +479,8 @@ def _invalidated(
             # Accept a directly wrapped input. Other assignments can alias
             # an arbitrary mutable object, even if the local later changes.
             match value:
-                case ast.Call(ast.Name(), [ast.Name(name)], []) if name in parameters:
-                    initializers.add(target)
+                case ast.Call(ast.Name(), [ast.Name(name) as reference], []) if name in parameters:
+                    initializers[target] = reference
         case ast.Attribute(ast.Name("self"), attr, ast.Store() | ast.Del()):
             if node not in initializers:
                 return attr, ""
@@ -510,8 +519,8 @@ def _assigned_calls(
             ) if key and key.isascii():
                 field = key.lower()
                 unavailable = any(
-                    cleared.get((source, part), step.lineno + 1) <= step.lineno
-                    for part in ("", field)
+                    cleared.get(location, step.lineno + 1) <= step.lineno
+                    for location in (("", ""), (source, ""), (source, field))
                 )
                 lookup = _Lookup() if unavailable else _Lookup(dest, field)
             case _:
@@ -531,8 +540,13 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
     parameters = frozenset(a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs))
     attribute_writes: dict[str, int] = {}
     cleared: dict[tuple[str, str], int] = {}
-    initializers: set[ast.AST] = set()
+    initializers: dict[ast.Attribute, ast.Name] = {}
+    first: dict[str, ast.Name] = {}
     for node in ast.walk(fn):
+        if fn.name == "__init__" and isinstance(node, ast.Name) and node.id in parameters:
+            prev = first.get(node.id)
+            if not prev or (node.lineno, node.col_offset) < (prev.lineno, prev.col_offset):
+                first[node.id] = node
         if fn.name == "__init__" and (invalid := _invalidated(node, parameters, initializers)):
             line = getattr(node, "lineno", 0)
             cleared[invalid] = min(cleared.get(invalid, line), line)
@@ -570,6 +584,12 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
         calls[key] = None if key in calls else node
     forwarded = {}
     if fn.name == "__init__":
+        # A wrapper needs the original input. A prior use may have
+        # replaced it, emptied it or passed it to another object.
+        for target, reference in initializers.items():
+            if first.get(reference.id) is not reference:
+                key = target.attr, ""
+                cleared[key] = min(cleared.get(key, target.lineno), target.lineno)
         for call, missing, lookup in _assigned_calls(_body(fn), cleared):
             if receiver := _name(call.func):
                 for kw in call.keywords:
@@ -639,9 +659,7 @@ def _forward(
     )
     if media is None:
         return None
-    # Prefer the actual input name to a generic helper when the caller
-    # distinguishes several headers. A bare input can take its qualifier
-    # from the helper, as in read_shipping_label(header).
+    # Use the helper's qualifier only when both names are generic and equal.
     if isinstance(source, ast.Name):
         name = source.id
     else:
