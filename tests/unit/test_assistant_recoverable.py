@@ -357,24 +357,28 @@ def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
 def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The model reads the database's own refusal of a column the table lacks, runs the
-    corrected statement, and a citation of that statement verifies."""
+    """The model reads the database's refusal of a report that parses (a column neither
+    aggregated nor grouped, which only ClickHouse refuses), runs the corrected report, and
+    a citation of that report verifies."""
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     # Loaded before any statement runs, as `load_secrets` loads it.
     monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
-    wrong = "SELECT owner, count() FROM documents GROUP BY owner"
-    right = "SELECT source, count() FROM documents GROUP BY source"
+    wrong = "SELECT source_class, count() FROM documents"
+    right = "SELECT source_class, count() FROM documents GROUP BY source_class"
     refused = analysis._refusal(
         Exception(
-            f"Code: 47. DB::Exception: Unknown expression identifier `owner` in scope {wrong}. "
-            "(UNKNOWN_IDENTIFIER) (version 25.3.1.1)"
+            "Code: 215. DB::Exception: Column `source_class` is not under aggregate function "
+            "and not in GROUP BY. (NOT_AN_AGGREGATE) (version 25.3.1.1)"
         )
     )
     assert refused is not None
     refusal = _handler_refusal(refused)
     rows = {
-        "columns": [{"name": "source", "type": "String"}, {"name": "count()", "type": "UInt64"}],
-        "rows": [["wiki", 3]],
+        "columns": [
+            {"name": "source_class", "type": "String"},
+            {"name": "count()", "type": "UInt64"},
+        ],
+        "rows": [["first_party", 3]],
         "row_count": 1,
         "truncated": False,
         "sql_digest": "sha256:aa",
@@ -387,11 +391,11 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
 
     answer, _ = run_answer(
         monkeypatch,
-        "How many documents does each source hold?",
+        "How many documents does each source class hold?",
         turns=[
             Turn(calls=[(QUERY, {"sql": wrong})]),
             Turn(calls=[(QUERY, {"sql": right})]),
-            f"The wiki holds 3 documents.\n\n```sql\n{right}\n```",
+            f"First-party sources hold 3 documents.\n\n```sql\n{right}\n```",
         ],
         tools_answer=answer_,
     )
@@ -399,7 +403,7 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     first, second = [c for c in answer.state.calls if c.op == "insights.query"]
     message = refusal["structuredContent"]["message"]
     # The refusal names the database's code, never its message, which can quote row text.
-    assert message == "ClickHouse refused the report with Code 47 (UNKNOWN_IDENTIFIER)"
+    assert message == "ClickHouse refused the report with Code 215 (NOT_AN_AGGREGATE)"
     assert first.result == {"error": {"code": "VALIDATION_FAILED", "message": message}}
     assert (second.outcome, second.arguments["sql"]) == ("ok", right)
     (cited,) = [c for c in answer.citations if c.kind == "sql"]
