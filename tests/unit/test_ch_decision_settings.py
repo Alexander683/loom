@@ -122,6 +122,7 @@ from server.erasure.store import (
     speaker_suppressions,
     steps_held,
     steps_index_vectors,
+    steps_knowledge_sources,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -2276,6 +2277,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "src-1",
         besides="ada",
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The registry rows whose audience bindings may name an erased user as accountable,
+    # and the older versions of the registry's rows the step deletes when they name them.
+    "audience admission holders": lambda c: source_store.admission_holders(
+        "acme",
+        frozen=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "replaced audience admission versions": lambda c: (
+        steps_knowledge_sources.delete_replaced_accountable(
+            "acme",
+            {"ada@example.com"},
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
