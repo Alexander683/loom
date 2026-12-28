@@ -7,35 +7,63 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
-from loom.file_intent import sentences
+from loom.file_intent import Sentence, sentences
 from loom.file_lookups import _body, _params
 from loom.file_validators import _attr, _bindings, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
 
-_FIND = r"(?:(?:show(?: me)?|find|identify|locate|point (?:me to|out)) (?:the )?|(?:which|what) )"
-_FORMATTER = r"(?:formatting (?:code|logic|step)|formatter)"
+_FIND = (
+    r"(?:(?:show(?: me)?|find|identify|locate|point (?:me to|out)|i(?:'m| am) looking for) "
+    r"(?:the )?|(?:which|what) )"
+)
+_FORMATTER = r"(?:formatting (?:code|logic|step)|part of formatting|formatter)"
+_FORMAT_STEP = rf"{_FIND}{_FORMATTER} (?:that )?"
+_DECIDE = r"(?:determine|control|set|decide|choose)s?"
+_VIA_STR = r"(?:through|via|with) (?-i:str)\(\)"
 _ORDER = re.compile(
-    rf"(?:{_FIND}{_FORMATTER} (?:that )?|where does (?-i:str)\(\) )"
-    r"(?:(?:determine|control|set|decide)s? (?:the )?order (?:of|for)|sorts?|orders?) "
+    rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
+    rf"(?:{_DECIDE} (?:the )?order (?:of|for)|sorts?|orders?) "
     r"(?:the )?([a-z]\w*)('s | |\.)([a-z]\w*)",
     re.I,
 )
 _CHANGE = re.compile(
-    r"why (?:can|does|might|would) (?:a round[ -]?trip (?:through|via|with) )?(?-i:str)\(\) "
+    rf"why (?:can|does|might|would) (?:a round[ -]?trip {_VIA_STR}|(?-i:str)\(\)) "
     r"(?:rearrange|reorder|sort) (\w+)",
     re.I,
 )
+_ROUND_TRIP = re.compile(
+    r"why (?:do|can|might|would) (?:the )?([a-z]\w*) (?:in|of|on) (?:an? |the )?([a-z]\w*) "
+    rf"(?:come back|return) in a different order after a round[ -]?trip {_VIA_STR}",
+    re.I,
+)
+_MOVED = re.compile(
+    rf"after (?:i|we) round[ -]?trip (?:an? |the )?([a-z]\w*) {_VIA_STR},? "
+    r"its ([a-z]\w*) (?:have moved around|are in a different order)",
+    re.I,
+)
+_ORDER_ONLY = re.compile(
+    rf"{_FORMAT_STEP}{_DECIDE} (the|their) order(?: and explain why it changes)?", re.I
+)
 _ARCHIVE_NAME = r"(?:source )?archive(?: file)?(?: ?name)?"
-_BOUNDARY = re.compile(
+_LABEL = r"[a-z]+(?: [a-z]+)?"
+_HAS = r"(?:contains|includes|has)"
+_CONTAINS = re.compile(
     rf"(?:(?:given|for|with) (?:an? |the )?{_ARCHIVE_NAME} whose |"
     rf"(?:my|our|an?|the) {_ARCHIVE_NAME}'s )"
-    r"([a-z]+(?: [a-z]+)?) (?:contains|includes|has) ([a-z]+)[,.]? "
-    rf"{_FIND}(?:line|code|step) (?:that )?(?:picks|selects|finds|chooses) (?:the )?"
+    rf"({_LABEL}) {_HAS} ([a-z]+)[,.]? "
+)
+_ADJECTIVES = {"hyphenated": "-", "dashed": "-", "dotted": ".", "underscored": "_"}
+_DESCRIBED = re.compile(
+    rf"(?:my|our|an?|the) {_ARCHIVE_NAME} {_HAS} (?:an? )?"
+    rf"(?:({'|'.join(_ADJECTIVES)})|([a-z]+)[- ](?:delimited|separated)) ({_LABEL})[,.]? "
+)
+_BOUNDARY = re.compile(
+    rf"{_FIND}(?:line|code|step) (?:that )?(?:picks|selects|finds|chooses|decides|determines) "
+    r"(?:the |which )?"
     r"(?:last |rightmost )?([a-z]+) (?:(?:marking|that marks) (?:the )?boundary between|"
-    r"separating|that separates) (?:the )?([a-z]+(?: [a-z]+)?) and (?:the )?([a-z]+)",
-    re.I,
+    rf"separating|(?:that )?separates) (?:the )?({_LABEL}) (?:and|from) (?:the )?([a-z]+)"
 )
 _SEPARATORS = {
     "hyphen": "-",
@@ -50,48 +78,79 @@ _PLURALS = {
 }
 
 
+def _boundary_request(text: str) -> str:
+    if report := _CONTAINS.match(text):
+        field, plural = report.groups()
+        char = _PLURALS.get(plural)
+    elif report := _DESCRIBED.match(text):
+        adjective, word, field = report.groups()
+        char = _ADJECTIVES[adjective] if adjective else _SEPARATORS.get(word)
+    else:
+        return ""
+    if not char or not (cut := _BOUNDARY.fullmatch(text, report.end())):
+        return ""
+    word, left, right = cut.groups()
+    short = field.split()[-1]
+    if char != _SEPARATORS.get(word) or left not in (field, short) or right == short:
+        return ""
+    # The shorter reference still needs the full label on the checked operand.
+    return f"split:{char}:{field}:{right}"
+
+
+def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
+    if match := _ORDER.fullmatch(parts[0].action):
+        owner, separator, field = match.groups()
+        if len(parts) == 2:
+            change = _CHANGE.fullmatch(parts[1].action)
+            if not change or change[1] not in ("them" if field.endswith("s") else "it", field):
+                return None
+        if separator == ".":
+            return owner, field
+    elif len(parts) == 2 and (lookup := _ORDER_ONLY.fullmatch(parts[1].action)):
+        if question := _ROUND_TRIP.fullmatch(parts[0].action):
+            field, owner = question.groups()
+        elif not parts[0].asked and (report := _MOVED.fullmatch(parts[0].action)):
+            owner, field = report.groups()
+        else:
+            return None
+        if lookup[1].lower() == "their" and not field.endswith("s"):
+            return None
+    else:
+        return None
+    return owner.capitalize() if owner.islower() else owner, field
+
+
 def string_request(catalog: FileCatalog, query: str) -> str | None:
     """A filename alone cannot establish sorting or a split between two fields."""
     if len(query) > 256:
         return None
     prose = query.lower()
+    # A different follow-up cannot resolve a report by filename alone.
     order = re.search(
         rf"\b(?:{_FORMATTER}|where does str\(\)) .*?\b(?:orders?|sorts?)\b",
         prose,
-    )
-    split = (
-        "archive" in prose
-        and ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}['’]s ", prose))
-        and ("boundary between" in prose or "separat" in prose)
+    ) or ("str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)))
+    split = "archive" in prose and (
+        _DESCRIBED.match(prose)
+        or (
+            ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
+            and ("boundary between" in prose or "separat" in prose)
+        )
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):
         return None
     parts = sentences(query)
+    if not 1 <= len(parts) <= 2:
+        return ""
     if (
         split
-        and 1 <= len(parts) <= 2
         and (len(parts) == 1 or not parts[0].asked)
-        and (cut := _BOUNDARY.fullmatch(". ".join(p.action.lower() for p in parts)))
+        and (key := _boundary_request(". ".join(p.action.lower() for p in parts)))
+        and any("filename" in name.split("_") for name in catalog._owners)
     ):
-        field, plural, word, left, right = cut.groups()
-        char = _SEPARATORS.get(word)
-        if (
-            char
-            and char == _PLURALS.get(plural)
-            and left in (field, field.split()[-1])
-            and right != field.split()[-1]
-            and any("filename" in name.split("_") for name in catalog._owners)
-        ):
-            # The shorter reference still needs the full label on the checked operand.
-            return f"split:{char}:{field}:{right}"
-    if order and 1 <= len(parts) <= 2 and (match := _ORDER.fullmatch(parts[0].action)):
-        owner, separator, field = match.groups()
-        if len(parts) == 2:
-            change = _CHANGE.fullmatch(parts[1].action)
-            if not change or change[1] not in ("them" if field.endswith("s") else "it", field):
-                return ""
-        if separator != "." and owner.islower():
-            owner = owner.capitalize()
+        return key
+    if order and (request := _order_request(parts)):
+        owner, field = request
         rows = catalog._owners.get(owner, ())
         if (
             len(rows) == 1

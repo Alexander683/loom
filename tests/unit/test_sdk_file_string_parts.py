@@ -15,6 +15,14 @@ _ORDER = (
     "Point me to the formatting code that determines the order of parcel labels. "
     "Why can a round trip through str() rearrange them?"
 )
+_ROUND_TRIP = (
+    "Why do the labels in a parcel come back in a different order after a round trip via str()? "
+    "I’m looking for the formatting step that chooses the order."
+)
+_MOVED = (
+    "After I round-trip a parcel through str(), its labels have moved around. "
+    "Show me the part of formatting that sets their order and explain why it changes."
+)
 _PRINT = """\
 class Parcel:
     def emit(self, title):
@@ -35,6 +43,10 @@ _BOUNDARY = (
 _REPORT = (
     "My source archive's shipment code contains hyphens. "
     "Show me the line that picks the dash marking the boundary between the code and revision."
+)
+_EMBEDDED = (
+    "Our archive filename has a hyphenated shipment code. "
+    "Which line decides which dash separates the code from the revision?"
 )
 _PARSE = """\
 def parse_bundle_filename(filename):
@@ -113,6 +125,46 @@ def test_a_formatted_field_reaches_the_string_through_a_generator_or_directly():
     )
 
 
+@pytest.mark.parametrize("query", [_ROUND_TRIP, _MOVED])
+def test_the_round_trip_can_name_the_field_before_the_formatting_request(query):
+    _check(_PRINT, query, (_PATH,), rival=_PRINT.replace("Parcel", "Crate"))
+    _check(_PRINT.replace("sorted(self.labels)", "sorted(self.notes)"), query)
+    _check(_PRINT, query.replace("labels", "notes"))
+    _check(_PRINT, query, rival=_PRINT, reads=0)
+
+
+def test_a_named_field_in_a_round_trip_still_needs_a_sorted_join():
+    query = (
+        "Why do the tags of a manifest return in a different order after a round-trip through str()? "
+        "Which formatter determines the order?"
+    )
+    source = "class Manifest:\n    def __str__(self): return '|'.join(sorted(self.tags))\n"
+    _check(source, query, (_PATH,))
+    _check(source.replace("sorted(self.tags)", "self.tags"), query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ROUND_TRIP.replace("parcel", "crate"),
+        _ROUND_TRIP.replace("str()", "repr()"),
+        _ROUND_TRIP.replace("str()", "Str()"),
+        _ROUND_TRIP.replace("different", "same"),
+        _ROUND_TRIP.replace("chooses", "reverses"),
+        _ROUND_TRIP.replace("the order.", "the order of notes."),
+        _ROUND_TRIP.replace("formatting step", "parsing step"),
+        _ROUND_TRIP + " Where does it validate them?",
+        _MOVED.replace("their order", "its order"),
+        _MOVED.replace("its labels", "a crate's labels"),
+        _MOVED.replace("why it changes", "how it validates the labels"),
+        "After I round-trip a revision through str(), its labels have moved around. "
+        "Which check validates the labels?",
+    ],
+)
+def test_a_round_trip_cannot_override_a_conflicting_operation_or_owner(query):
+    _check(_PRINT, query, reads=0)
+
+
 def test_an_archive_suffix_check_precedes_a_right_split_on_the_named_separator():
     _check(_PARSE, _BOUNDARY, (_PATH,), rival="# " + _BOUNDARY + "\n")
     _check(
@@ -139,6 +191,34 @@ def test_a_separate_archive_report_supplies_the_full_field_and_separator():
 
 
 @pytest.mark.parametrize(
+    ("description", "word", "symbol"),
+    [
+        ("a hyphenated", "dash", "-"),
+        ("a dotted", "period", "."),
+        ("an underscore-separated", "underscore", "_"),
+        ("a plus-delimited", "plus", "+"),
+    ],
+)
+def test_a_separator_description_must_match_the_named_boundary(description, word, symbol):
+    query = _EMBEDDED.replace("a hyphenated", description).replace("dash", word)
+    source = _PARSE.replace("'_'", repr(symbol))
+    _check(source, query, (_PATH,))
+    _check(source.replace("shipment code", "item code"), query)
+    _check(source.replace("rpartition", "partition"), query)
+    _check(source, query, rival=source.replace("parse_bundle", "read_packet"))
+
+
+def test_the_short_boundary_question_can_use_the_full_field_label():
+    source = _PARSE.replace("shipment code", "route code").replace("revision", "rank")
+    query = (
+        "An archive has an underscore-separated route code. "
+        "Find the step that selects the rightmost underscore separating route code from rank."
+    )
+    _check(source, query, (_PATH,))
+    _check(source, query.replace("rank", "level"))
+
+
+@pytest.mark.parametrize(
     "query",
     [
         _REPORT.replace("hyphens", "underscores"),
@@ -148,6 +228,15 @@ def test_a_separate_archive_report_supplies_the_full_field_and_separator():
         _REPORT.replace("revision", "code"),
         _REPORT.replace("hyphens.", "hyphens?"),
         _REPORT + " Where are the results checked?",
+        _EMBEDDED.replace("hyphenated", "dotted"),
+        _EMBEDDED.replace("dash", "dot"),
+        _EMBEDDED.replace("the code from", "the item code from"),
+        _EMBEDDED.replace("the code from the revision", "the revision from the code"),
+        _EMBEDDED.replace("which dash", "the first dash"),
+        _EMBEDDED.replace("line", "test"),
+        _EMBEDDED.split(". ")[0] + ". Which step formats the revision?",
+        _EMBEDDED.replace("shipment code.", "shipment code?"),
+        _EMBEDDED + " Which step formats the revision?",
     ],
 )
 def test_a_conflicting_archive_report_cannot_supply_a_boundary(query):
@@ -297,7 +386,7 @@ def test_unrelated_calls_skip_parsing_and_selected_modules_share_their_tree(monk
     first = next(iter(sources))
     parse = Mock(wraps=ast.parse)
     monkeypatch.setattr(ast, "parse", parse)
-    trees = {}
+    trees: dict[str, ast.Module] = {}
     for _ in range(2):
         assert list(
             string_sites(catalog, sources, trees, lambda s: sha256(s.encode()).digest()).values()
