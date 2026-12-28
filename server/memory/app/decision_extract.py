@@ -1014,10 +1014,8 @@ def _asked_left(source: ExtractSource, state: _Kept, report: ExtractReport) -> l
     without comparing it with the link scopes (`state.compared`): one of its own rows
     that the retire step kept, the model having stated it no more, or one the run
     flagged, proposed a change to or left to a person. A decision gone from the document
-    is not, nor is one a person marked wrong."""
-    gone = {*report.retired, *report.retired_sources}
-    gone.update(line.split(" -> ", 1)[0] for line in report.replaced)
-    return sorted((source.compare_again & state.own_keys) - state.compared - gone)
+    (`_retired_keys`) is not, nor is one a person marked wrong."""
+    return sorted((source.compare_again & state.own_keys) - state.compared - _retired_keys(report))
 
 
 async def _link_state(
@@ -1096,13 +1094,19 @@ def _linked_keys(report: ExtractReport, state: _Kept) -> set[str]:
     wrote, revised, restated or placed a version onto, or left unchanged or with its
     outcome known with no set holding this document's link sent yet (`_unlinked`: a
     decision mined before its links were kept gains them), and those whose row or source
-    the retire step dropped; less those whose comparison with the link scopes was
-    deferred (`state.undecided`), whose sets keep the mark a mining of the same revision
-    compares them by."""
+    the retire step dropped (`_retired_keys`); less those whose comparison with the link
+    scopes was deferred (`state.undecided`), whose sets keep the mark a mining of the same
+    revision compares them by."""
     keys = {r.memory_key for r in report.records if _sends(state, r)}
-    keys.update(report.retired, report.retired_sources)
+    return (keys | _retired_keys(report)) - state.undecided
+
+
+def _retired_keys(report: ExtractReport) -> set[str]:
+    """The keys whose row or source on this document the retire step dropped: no longer
+    stated, stated under another key now, or stated by another document alone."""
+    keys = {*report.retired, *report.retired_sources}
     keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
-    return keys - state.undecided
+    return keys
 
 
 def _sends(state: _Kept, r: RecordReport) -> bool:

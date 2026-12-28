@@ -1617,8 +1617,11 @@ async def ask_compare(org: str, namespace: str, asks: Sequence[tuple[str, str, s
     again, as one that runs no link from the document yet (`MiningRow.compare_keys`): a
     document mined at its revision is mined again there, within its source's budget, at
     the cost of a whole mining of it. A document no source of `namespace` mines, or one
-    skipped or given up, is not."""
-    await store.ask_compare(org, namespace, asks, _version(None))
+    skipped or given up, is not. The statement reads on every replica's writes: one that
+    missed a row's settle (mined, given up, or gone with its document) would write the
+    earlier row back over it at a newer version."""
+    with sequential_reads():
+        await store.ask_compare(org, namespace, asks, _version(None))
 
 
 __all__ = [

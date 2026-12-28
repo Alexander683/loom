@@ -846,6 +846,22 @@ def test_an_ask_survives_a_failed_try_and_a_new_revision(world: _World) -> None:
     assert world.table.of("u1").mined_revision == "r2"
 
 
+def test_an_ask_rewrites_its_rows_as_every_replica_wrote_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ask's rewrite reads its rows outside `sequential_reads()`: a replica
+    that missed a row's settle writes the earlier row back over it at a newer version, so
+    the outcome is lost, and a document given up or removed is mined again."""
+    sent: list[tuple[str, list[Any], bool]] = []
+
+    async def ask(org: str, ns: str, asks: Any, version: int, **_: Any) -> None:
+        sent.append((ns, list(asks), sequential_reads_active()))
+
+    monkeypatch.setattr(mining_store, "ask_compare", ask)
+    asyncio.run(dm.ask_compare(ORG, NS, [(NS, "u1", "decision:a")]))
+    assert sent == [(NS, [(NS, "u1", "decision:a")], True)]
+
+
 def test_a_native_source_s_mined_map_is_taken_once_and_its_keys_cleared(
     world: _World,
 ) -> None:

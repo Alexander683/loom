@@ -61,8 +61,9 @@ class MiningRow:
     spent_usd: float = 0.0
     version: int = 0
     # Keys of decisions mined from the document that a mining of another link scope asked
-    # to compare with the link scopes again (`ask_compare`): the row is mined again at its
-    # revision, and a key is cleared once a mining compares its decision.
+    # to compare with the link scopes again (`ask_compare`): an open row that holds keys is
+    # mined again at its revision, and a mined row keeps only the keys its last mining did
+    # not compare, for the document's next mining.
     compare_keys: tuple[str, ...] = ()
 
     @property
@@ -307,11 +308,10 @@ async def ask_compare(
 ) -> None:
     """Add to the row of each document of `asks` (document namespace, address, decision
     key) that a source of `namespace` holds, mined or open, the key its next mining
-    compares with the link scopes again (`compare_keys`), and make a mined row pending: one
-    statement that writes each such row again whole, its version past the stored one. A
-    row skipped or given up is left as it is, and so is one already holding the key, but
-    for its version. No ask, no statement. Sent with no deduplication token: a retry adds
-    no key twice."""
+    compares with the link scopes again (`compare_keys`), and make a mined row pending, one
+    that already holds the key too: one statement that writes each such row again whole,
+    its version past the stored one. A row skipped or given up is left as it is. No ask, no
+    statement. Sent with no deduplication token: a retry adds no key twice."""
     if not asks:
         return
     await (ch or _default_client()).execute(

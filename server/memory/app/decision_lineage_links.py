@@ -357,6 +357,7 @@ async def unlinked(
                 for address in by_source
             )
         )
+    asked = frozenset(also)
     out: dict[str, datetime] = {}
     for (address, keys), ends in zip(by_source.items(), got, strict=True):
         linked = {
@@ -365,7 +366,7 @@ async def unlinked(
             if (ref := parse_decision_address(end.owner_uri)) is not None
             and ref.namespace == namespace
         }
-        out.update((k, said[k]) for k in keys - (linked - set(also)))
+        out.update((k, said[k]) for k in (keys - linked) | (keys & asked))
     return out
 
 

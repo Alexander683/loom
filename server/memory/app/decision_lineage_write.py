@@ -714,13 +714,13 @@ async def ask_compare(org: str, namespace: str, asks: Mapping[str, Sequence[Memo
     comparison runs from the side that may be shown both and the later-said decision owns
     the link, whichever was mined first. An ask costs a whole mining of the other
     decision's document at its revision, billed to its source's budget. So an ask goes
-    only where the written decision's row, read once, would be shown to that mining
-    (`_shown_to`), for the `COMPARE_ASKS` closest of those decisions at most, and only to
-    the document that mining may revise the decision from (`_asked_documents`). Each such
-    document's next mining compares the decision again (`decision_mining.ask_compare`).
-    None is sent before every live process keeps the asks
-    (`mining.COMPARE_ASKS_MIGRATION`). Raises what a read or the write raises, the 503 of
-    a label that cannot be derived or kept yet included."""
+    only where the written decision's row, read once, would be found and shown to that
+    mining (`_shown_to`), for the `COMPARE_ASKS` closest of those decisions at most, and
+    only to the document that mining may revise the decision from (`_asked_documents`).
+    Each such document's next mining compares the decision again
+    (`decision_mining.ask_compare`). None is sent before every live process keeps the
+    asks (`mining.COMPARE_ASKS_MIGRATION`). Raises what a read or the write raises, the
+    503 of a label that cannot be derived or kept yet included."""
     from server.core import instances
     from server.knowledge.app import decision_mining
     from server.knowledge.domain.mining import COMPARE_ASKS_MIGRATION
@@ -779,10 +779,14 @@ async def _asked_documents(
 
 
 async def _shown_to(org: str, namespace: str, row: MemoryRow) -> bool:
-    """Whether a candidate mined into `namespace` may be shown the decision `row`: the
-    label derived from it there names no namespace and is not refused (`decision_label`).
-    Raises the 503 of a label that cannot be derived or kept yet: a wait, for which the
-    run holds the candidate's link back, so its next mining asks again."""
+    """Whether a candidate mined into `namespace` may be shown the decision `row`: its
+    search of the row's namespace keeps the row, which carries no removal another
+    namespace than `namespace` holds (`_scope_found`), and the label derived from the row
+    there names no namespace and is not refused (`decision_label`). Raises the 503 of a
+    label that cannot be derived or kept yet: a wait, for which the run holds the
+    candidate's link back, so its next mining asks again."""
+    if _foreign(row.reach_removed, (namespace,)):
+        return False
     try:
         label = await decision_label(org, namespace, [row])
     except LoomServerError as e:
@@ -851,13 +855,13 @@ async def _scope_shown(
         if f.namespace in left_out:
             continue
         joined = await _joined(ctx, trial, [f.row])
-        if isinstance(joined, _Unshown) and joined.wait:
-            return joined
         if isinstance(joined, _Unshown):
+            if joined.wait:
+                return joined
             unseen.add(f.namespace)
-        if isinstance(joined, _Unshown) or (
-            fixed is not None and not label_removals(joined) <= fixed
-        ):
+            left_out.add(f.namespace)
+            continue
+        if fixed is not None and not label_removals(joined) <= fixed:
             left_out.add(f.namespace)
             continue
         trial.read([f.row], joined)

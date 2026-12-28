@@ -1982,8 +1982,9 @@ candidate, and compared then with nothing, would never be linked to the candidat
 the opposite order links them. So once a run's writes are done, for each decision it
 leaves standing whose comparison left such a namespace out, the extractor asks for the
 two closest decisions found there (`decision_lineage_write.ask_compare`) whose namespace
-may be shown the written decision: the label derived from its row there names no
-namespace. It adds each one's key to the mining row of the document that is its one
+may find and be shown the written decision: its row carries no removal another namespace
+holds, which that mining's search leaves out, and the label derived from it there names
+no namespace. It adds each one's key to the mining row of the document that is its one
 source (`loom.decision_mining.compare_keys`), and a mined row turns pending. The
 document's next mining, within its source's budget, compares the decision again as one
 that runs no `decided_in` from it, as its active version stands, and takes the removals

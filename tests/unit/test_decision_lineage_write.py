@@ -1788,11 +1788,12 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     reach the document of a decision that mining leaves as it is (one with several
     sources, a frozen one, one whose author was not read: a comparison made again takes
     no removal there), of an earlier incarnation of it or no longer live, or the documents
-    of a scope that may not be shown the written decision or refuses its label; name more
-    than `COMPARE_ASKS` decisions for one written decision, those that may be asked
-    counted first; or when an ask is sent before every live process keeps it, for a
-    written decision that cannot be read, or past a label that cannot be derived yet,
-    which must go up for the run to wait and ask again."""
+    of a scope that may not be shown the written decision or refuses its label, or whose
+    search leaves it out, as it carries a removal another namespace holds (no label is
+    derived there); name more than `COMPARE_ASKS` decisions for one written decision,
+    those that may be asked counted first; or when an ask is sent before every live
+    process keeps it, for a written decision that cannot be read, or past a label that
+    cannot be derived yet, which must go up for the run to wait and ask again."""
     from server.core import instances
     from server.core.errors import DerivationPendingError, ValidationError
     from server.knowledge.app import decision_mining
@@ -1862,3 +1863,13 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     fleet["ready"] = False
     await placing.ask_compare("o", "ns", {_key(): rows("one")})
     assert asked == []
+
+    fleet["ready"] = True
+    derived.clear()
+    written = planes.decisions[_key()]["row"]
+    written.reach_removed = ["legal#0:everyone"]
+    await placing.ask_compare("o", "ns", {_key(): rows("one")})
+    assert (asked, derived) == ([], [])
+    written.reach_removed = ["hr#0:everyone"]
+    await placing.ask_compare("o", "ns", {_key(): rows("one")})
+    assert asked == [("hr", [("docs", "one.md", "decision:one")])]
