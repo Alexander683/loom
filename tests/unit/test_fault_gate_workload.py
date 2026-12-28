@@ -128,7 +128,7 @@ def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) 
         runner: Any = SimpleNamespace(
             wl=wl, d=SimpleNamespace(servers={"A": SimpleNamespace(url="http://a")})
         )
-        await fault_gate._orgs(runner)
+        await fault_gate._run(runner, ())
 
     with pytest.raises(GateError, match="FORBIDDEN.*not placed here"):
         asyncio.run(run())

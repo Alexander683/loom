@@ -121,28 +121,8 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
     return code
 
 
-async def _orgs(runner: Runner) -> None:
-    """fg-admin placed by its first request, then the four workload orgs created by
-    org.create, each recording the conversations of every namespace its writers write
-    into."""
-    url = runner.d.servers["A"].url
-    await hosted.place_admin(runner.wl, url, schedule.ADMIN_ORG)
-    for org in schedule.ORGS:
-        a = await runner.wl.client.call(
-            url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True
-        )
-        if a.status != 200:
-            raise GateError(f"org.create {org} answered {a}")
-    for org in schedule.ORGS:
-        for namespace in schedule.namespaces(org):
-            body = {"org": org, "namespace": namespace, "enabled": True}
-            a = await runner.wl.client.call(url, "conversation.set_logging", body, org=org)
-            if a.status != 200:
-                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
-
-
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
-    await _orgs(runner)
+    await hosted.create_orgs(runner.wl, runner.d.servers["A"].url, schedule.ADMIN_ORG)
     await _phases(runner, phases)
 
 

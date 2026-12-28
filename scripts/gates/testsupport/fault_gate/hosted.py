@@ -971,19 +971,14 @@ async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
     return a
 
 
-async def place_admin(wl: Workload, url: str, admin: str) -> None:
-    """`admin` placed by a member's request; org.create needs it placed."""
+async def create_orgs(wl: Workload, url: str, admin: str) -> None:
+    """The run's admin org, placed by its first request, then its workload orgs, each
+    recording the conversations of every namespace its writers write into. The admin org
+    has no registry row, so a cell whose org registry is required refuses it and the run
+    stops here."""
     a = await _placed(lambda: wl.client.place(url, admin))
     if a.status != 200:
         raise GateError(f"the first request of {admin} answered {a}")
-
-
-async def create_orgs(wl: Workload, url: str, admin: str) -> None:
-    """The run's admin org, placed by its first request, then its workload orgs, each
-    recording the conversations of every namespace its writers write into, as locally. The
-    admin org has no registry row, so a cell whose org registry is required refuses it and
-    the run stops here."""
-    await place_admin(wl, url, admin)
     for org in wl.orgs:
         create = functools.partial(
             wl.client.call, url, "org.create", {"name": org}, org=admin, admin=True
