@@ -6,7 +6,7 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from symtable import SymbolTable, symtable
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.domain.extract.edges_treesitter import Edge, _caller_spans, _CallResolver
 from server.code.domain.extract.lang_python import (
@@ -216,18 +216,46 @@ def _from_imports(nodes: list[ast.AST]) -> dict[str, tuple[str, str] | None]:
     return imports
 
 
-def unshadowed_imports(path: str, source: str | bytes) -> dict[str, tuple[str, str]]:
-    """Names with one import binding and no competing local binding in the file."""
+class CallBindings(NamedTuple):
+    imports: dict[str, tuple[str, str]]
+    definitions: frozenset[str]
+
+
+def _definitions(
+    statements: list[ast.AST], module: SymbolTable, children: list[SymbolTable],
+) -> frozenset[str]:
+    """A declaration can be hidden by a later module binding of the same name."""
+    counts = Counter(
+        n.name for n in statements
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    assigned = _global_rebindings(children)
+    for node in statements:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            assigned.add(node.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            assigned.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            assigned.add(node.rest)
+    return frozenset(
+        name for name, count in counts.items()
+        if count == 1 and name not in assigned and name in module.get_identifiers()
+        and not module.lookup(name).is_imported()
+    )
+
+
+def call_bindings(path: str, source: str | bytes) -> CallBindings:
+    """Keep unshadowed imports and the declarations they can resolve to."""
     try:
         text = source.decode("utf-8") if isinstance(source, bytes) else source
         module = symtable(text, path, "exec")
         tree = ast.parse(text)
         statements = _module_nodes(tree)
     except (SyntaxError, UnicodeDecodeError, RecursionError):
-        return {}
+        return CallBindings({}, frozenset())
     bindings = _from_imports(statements)
     if "*" in bindings:
-        return {}
+        return CallBindings({}, frozenset())
     rebound = {
         item.asname or item.name.partition(".")[0]
         for statement in statements
@@ -241,11 +269,12 @@ def unshadowed_imports(path: str, source: str | bytes) -> dict[str, tuple[str, s
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
     )
     # A file shares one candidate table across its scopes.
-    for scope in _child_scopes(module):
+    children = _child_scopes(module)
+    for scope in children:
         for row in scope.get_symbols():
             if row.is_local() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
-    return {
+    imports = {
         local: binding
         for row in module.get_symbols()
         if (binding := bindings.get(local := row.get_name())) is not None
@@ -254,11 +283,12 @@ def unshadowed_imports(path: str, source: str | bytes) -> dict[str, tuple[str, s
         and local not in rebound
         and not local.startswith("__")
     }
+    return CallBindings(imports, _definitions(statements, module, children))
 
 
 def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set[str]:
     """Only expand a renamed direct call with a unique, unshadowed import."""
-    imports = unshadowed_imports(pf.path, pf.source)
+    imports = call_bindings(pf.path, pf.source).imports
     safe = {local for local, pair in aliases.items() if imports.get(local) == pair}
     # Looking up one declared name supplies candidates to every alias of it.
     blocked = {member for local, (_, member) in aliases.items() if local not in safe}

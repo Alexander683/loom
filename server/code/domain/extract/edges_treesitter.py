@@ -56,7 +56,7 @@ import bisect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
@@ -69,6 +69,9 @@ from server.code.domain.extract.treesitter import (
     file_unit,
     node_text,
 )
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.py_member_reads import CallBindings
 
 # Call names that are language noise, never useful edges.
 _NOISE_CPP = {
@@ -2891,40 +2894,49 @@ class _CallResolver:
         self, bare: str, binding: tuple[str, str],
     ) -> tuple[str, str, float] | Literal[False]:
         """Require an exact declaration for a bare call to a renamed import."""
-        from server.code.domain.extract.lang_python import first_present_candidate, module_scope
-        from server.code.domain.extract.py_member_reads import unshadowed_imports
+        from server.code.domain.extract.lang_python import first_present_candidate
+        from server.code.domain.extract.py_member_reads import call_bindings
 
         # Other calls can supply the same declaration. Recheck the local
         # binding even if the per-file candidate table contains the name.
-        imports = self._once(("py unshadowed",), lambda: unshadowed_imports(
+        imports = self._once(("py unshadowed",), lambda: call_bindings(
             self.path, self._py_source
-        ))
+        )).imports
         if imports.get(bare) != binding:
             return False
         spec, name = binding
         path = self._py_path_of(spec)
         if not path:
             return False
-        hits = self._py_call_pairs(name, module_scope(path))
+        hits = self._py_call_pairs(name, path)
         if not hits and path in self.py_init_texts:
             # Only the direct import's text is available at ingest. Follow
             # one explicit export without guessing among package namesakes.
-            exports = self._once(("py exports", path), lambda: unshadowed_imports(
-                path, self.py_init_texts[path]
-            ))
-            target = exports.get(name)
+            target = self._py_exports(path).imports.get(name)
             if not target:
                 return False
             dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
             if not dest or dest == path:
                 return False
-            hits = self._py_call_pairs(target[1], module_scope(dest))
+            hits = self._py_call_pairs(target[1], dest)
         if len(hits) != 1:
             return False
         cid, qualified = next(iter(hits))
         return cid, qualified, IMPORT_BOUND_CONFIDENCE
 
-    def _py_call_pairs(self, name: str, scope: str) -> set[tuple[str, str]]:
+    def _py_exports(self, path: str) -> CallBindings:
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        return self._once(("py exports", path), lambda: call_bindings(
+            path, self.py_init_texts[path]
+        ))
+
+    def _py_call_pairs(self, name: str, path: str) -> set[tuple[str, str]]:
+        from server.code.domain.extract.lang_python import module_scope
+
+        if path in self.py_init_texts and name not in self._py_exports(path).definitions:
+            return set()
+        scope = module_scope(path)
         rows = self._once(("py callable", name), lambda: [
             row for row in self.candidates(name, name)
             if row[2] not in _PY_NOT_CALLABLE and row[2] not in _NEVER_CALLABLE

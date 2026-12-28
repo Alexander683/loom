@@ -350,3 +350,37 @@ def test_a_package_attribute_can_take_precedence_over_a_submodule() -> None:
         "app/main.py": b"from pkg import helper\ndef run(): return helper()\n",
     }
     assert _package_calls(files) == [(2, "pkg.api.__init__::helper", 0.9)]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "from .impl import helper",
+        "from utility import helper",
+        "from .impl import *",
+        "helper = 1",
+        "del helper",
+        "def reset():\n    global helper\n    helper = 1",
+        "def helper(): return 2",
+    ],
+)
+def test_a_later_module_binding_can_replace_the_imported_definition(override: str) -> None:
+    files = {
+        "pkg/__init__.py": b"def helper(): return 0\n",
+        "pkg/impl.py": b"def helper(): return 1\n",
+        "app/main.py": b"from pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == [(2, "pkg.__init__::helper", 1.0)]
+    files["pkg/__init__.py"] += (override + "\n").encode()
+    assert _package_calls(files) == []
+
+
+def test_a_replacement_can_also_mask_the_exported_definition() -> None:
+    files = {
+        "pkg/__init__.py": b"from .impl import helper\n",
+        "pkg/impl.py": b"def helper(): return 1\n",
+        "app/main.py": b"import pkg.impl\nfrom pkg import helper as fast\ndef run(): return fast()\n",
+    }
+    assert _package_calls(files) == [(3, "pkg.impl::helper", 1.0)]
+    files["pkg/impl.py"] += b"helper = None\n"
+    assert _package_calls(files) == []
