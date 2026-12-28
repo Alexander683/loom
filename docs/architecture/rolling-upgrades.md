@@ -25109,27 +25109,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1008. **A `memory.pin` that restates the live value keeps the row's source trace, class
       and resource id** (no migration; no stored shape changes; no wire field added or
-      removed). For each of `source_trace`, `source_class` and `source_resource_id` that
-      a `memory.pin` of the value its key already serves does not name, N stores what the
-      version the request is served holds: the trace as a new version of the row carries
-      it, one only the server writes included (`copy_rule:`, `correction:`,
-      `live.proven:`), and the class as it is stored. N-1 stores what the request says:
-      no trace, the class the request's trace implies or else `asserted`, and no resource
-      id. Both are rows each build writes for other requests and reads, so nothing waits
-      for the fleet. While both builds serve, the same pin keeps the three on the replica
-      that runs N and resets them on the one that runs N-1. A version N-1 reset stays
-      reset: a later pin on N keeps what that version stores. A reader of a kept trace on
-      N-1 (a copy rule's evaluation, the offer of proven queries, a user erasure's
-      proven-query step, the resume read of a correction's accept) reads a pinned version
-      as it reads a `memory.update` that keeps the text, which keeps the trace on both
-      builds. A client sends the same request to both: it leaves out a trace only the
-      server writes, which either build refuses with 422, and may send back the resource
-      id and a class a request may declare, which either build stores as sent.
-      `memory.set`, a pin of another value and `memory.unpin` are the same on both
-      builds, and under the Postgres authority the commit stores the row N builds.
-      **Rollback**: N-1 resets the three on its next pin of a row and reads the versions
-      N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      removed). For a `memory.pin` of the value its key already serves, sent as it was
+      written or as a read serves it, N stores each of `source_trace`, `source_class` and
+      `source_resource_id` the request does not change, as the version the request is
+      served holds them: the trace as a new version of the row carries it, one only the
+      server writes included (`copy_rule:`, `correction:`, `live.proven:`), and the class
+      as it is stored. A trace or a resource id sent back as that version holds it is
+      kept, not named. A class the request names, or another trace, decides the class on
+      both builds, as on any write. N keeps the version's `grounding` and `evidence` when
+      the request names no other trace and no other resource id, and sets neither when it
+      names one. For the rest of the write a value sent as a read serves it is a changed
+      value on both builds: a `read_only` lock refuses it, the reinforcement count
+      restarts, and the tags and `evidence_class` are the request's. N-1 stores what the
+      request says: the trace and the resource id it sends or none, the class it declares
+      or its trace implies or else `asserted`, and no grade or evidence. Both are rows
+      each build writes for other requests and reads, so nothing waits for the fleet.
+      While both builds serve, the same pin keeps them on the replica that runs N and
+      resets them on the one that runs N-1. A version N-1 reset stays reset: a later pin
+      on N keeps what that version stores. A reader of a kept trace on N-1 (a copy rule's
+      evaluation, the offer of proven queries, a user erasure's proven-query step, the
+      resume read of a correction's accept) reads a pinned version as it reads a
+      `memory.update` that keeps the text, which keeps the trace on both builds. A client
+      sends the same request to both: it leaves out a trace only the server writes, which
+      either build refuses with 422, and may send back any other trace, the resource id
+      and a class a request may declare, which either build stores as sent. `memory.set`,
+      a pin of another value and `memory.unpin` are the same on both builds, and under
+      the Postgres authority the commit stores the row N builds. **Rollback**: N-1 resets
+      them on its next pin of a row and reads the versions N wrote; no step is needed.
+      `tests/unit/test_pin_keeps_source.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;
@@ -25679,6 +25687,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       cannot be read, and `tests/unit/test_shadow_copy.py` and
       `tests/integration/test_derived_shadow_methods.py` check N's side; the
       mixed-version gate does not check this rule.
+
+1032. **A read for an audience that narrows it reads session turns only where every
+      reader of the namespace reads every session, and no kept turn stored for one
+      user** (no migration; no wire field added or removed). Under an audience that
+      narrows the read, N builds the session reach with no writer list and no own
+      namespace (`knowledge.app.session_reach.session_reach`). `memory.recall`, the
+      dated turns, the literal turns and the waiting batches `memory.ask` reads, and
+      `conversation.search_saved_messages` then read session turns only in a namespace
+      whose Record conversations switch is on, where every reader of the namespace reads
+      every session, inside its retention window. N-1 builds the reach from the caller
+      alone, so under the same audience it also reads the turns the caller's writer list
+      wrote in a namespace that does not record conversations, and every session of a
+      namespace that is the caller's own. N's `memory.recall`, and with it the dated
+      turns `memory.ask` reads, also holds its page and its count to the request's read
+      scope (`memory.app.recall.handle_memory_recall`), under such an audience the rows
+      of no one user, where N-1's reads the kept turns of every user. So while both
+      builds serve, the same read for an audience can hold a turn of the caller's own
+      sessions, or a kept turn stored for one user, on N-1 and not on N. N answers from
+      the turns it reads: it refuses nothing more than N-1, and `degraded` names no turn
+      left out for this reason. A read for the caller alone, or for an audience that
+      narrows nothing, reads the same turns on both builds, but for the dated turns of a
+      `memory.ask` whose request names `read_scope` `own_session` under a token that
+      allows a wider scope: N holds them to the request's session, where N-1 reads that
+      user's kept turns of every session. Both builds store the same rows, no operator
+      step is needed, and a rollback needs none. `tests/unit/test_session_reach.py`,
+      `tests/unit/test_session_search.py`, `tests/unit/test_memory_recall.py`,
+      `tests/unit/test_ask_literal_evidence.py` and
+      `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
