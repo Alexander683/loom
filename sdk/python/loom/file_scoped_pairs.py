@@ -419,6 +419,7 @@ class SharedFile(NamedTuple):
     left: bytes
     right: bytes
     report: _Words
+    modifiers: _Words
 
     def supported(self, methods: tuple[Method, ...]) -> bool:
         # Each method must connect its own detail to the same reported input.
@@ -446,42 +447,54 @@ _MORE_ACTIONS = re.compile(
 )
 _REPORT_REQUEST = re.compile(
     r"[;:!?]|\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
-    r"compare|include|look up|give me|need to|read|open|name)\b",
+    r"compare|include|look up|need|want|read|open|name|display|highlight|summarize|print)\b",
     re.I,
 )
 _QUALIFIER = re.compile(
     r"\b(?:in|from|against|with|by|via|using|despite|although|so that|at|to|"
-    r"under|within|through|around|into|over|between|per|like|about|whose|where|which|that)\b",
+    r"under|within|through|around|into|over|between|per|like|about|whose|that)\b",
     re.I,
 )
 
 _TRAILING = re.compile(
     r"[a-z]+ly|clockwise|otherwise|backwards?|forwards?|today|tomorrow|yesterday|twice|often|sometimes|always|"
-    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there",
+    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there|offline|online|overnight|late|next",
     re.I,
 )
 
 
-def _object(action: str, terms: _Terms) -> bytes | None:
-    # Match the final word of the direct object, as in "check damaged receipts".
-    # A predicate, a later step or a condition cannot supply that word.
+_ACTION = re.compile(r"([a-z]+) (?:(?:an?|the|each|every) )?(?:([a-z]+) )?([a-z]+)")
+_ADVERB = re.compile(
+    r"always|still|already|often|sometimes|even|now|first|just|again|really|[a-z]+ly"
+)
+
+
+def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
+    # Keep one verb, an optional determiner, at most one modifier, and a
+    # simple object. Neither the predicate nor a condition can supply it.
     head = _SEPARATOR.split(action, maxsplit=1)[0]
     head = _TEMPORAL.split(head, maxsplit=1)[0]
     head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
-    predicate, _, noun = head.rpartition(" ")
-    # A compound may span several terms. A final adverb describes the
-    # operation and cannot prove which object the question asked for.
-    if not re.fullmatch("[a-z]+", noun) or _TRAILING.fullmatch(noun):
+    while head:
+        first, _, rest = head.partition(" ")
+        if not _ADVERB.fullmatch(first) or first in {"apply", "supply", "multiply", "reply"}:
+            break
+        head = rest
+    match = _ACTION.fullmatch(head)
+    if not match or _TRAILING.fullmatch(match[3]):
         return None
-    word = next(terms(noun), None)
-    others = set(terms(predicate))
-    if not word or not others or word in others:
+    word = next(terms(match[3]), None)
+    verb = next(terms(match[1]), None)
+    modifier = frozenset(terms(match[2] or ""))
+    if not word or not verb or word == verb or word in modifier or (match[2] and not modifier):
         return None
-    return word
+    return word, modifier
 
 
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
     """Find two named classes that can account for both questions in a report."""
+    if "  " in query:
+        return None
     pair = paired_locations(query)
     if not pair or not pair.report or not (roles := class_roles(query)):
         return None
@@ -512,10 +525,14 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     if not report:
         return None
 
-    x, y = (_object(v.action, terms) for v in roles)
-    if not x or not y or x in subjects or x in right or y in subjects or y in left:
+    first, second = (_object(v.action, terms) for v in roles)
+    if not first or not second:
         return None
+    x, y = first[0], second[0]
+    if x in subjects or x in right or y in subjects or y in left:
+        return None
+    modifiers = (first[1] | second[1]).difference(terms(pair.report))
     for cls in (a, b):
         if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
             return None
-    return SharedFile(a.path, a.qualified, b.qualified, x, y, report)
+    return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)

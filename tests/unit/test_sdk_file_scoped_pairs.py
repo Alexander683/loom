@@ -877,3 +877,47 @@ def test_equal_scores_on_another_module_leave_the_decision_open() -> None:
     other = _STORES.replace("Ticket", "ticket").replace("Account", "account")
     local = _local(first=_STORES, second=other)
     assert not local.shortlist(_SHARED, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SHARED.replace("check the receipt", "check the invoice regardless of a receipt"),
+        _SHARED.replace("check the receipt", "check the invoice following receipt"),
+        _SHARED.replace("check the receipt", "automatically retry"),
+        _SHARED.replace("check the receipt", "always retry"),
+        _SHARED.replace("check the receipt", "check the invoice offline"),
+        _SHARED.replace("check the receipt", "check the invoice online"),
+        _SHARED.replace("check the receipt", "check the invoice overnight"),
+        _SHARED.replace("check the receipt", "check the invoice late"),
+        _SHARED.replace("check the receipt", "check the invoice next"),
+        _SHARED.replace("balance?", "balance as  well as save an invoice?"),
+        _SHARED.replace("A damaged manifest arrived.", "Look  up the manifest parser."),
+        _SHARED.replace("A damaged manifest arrived.", "Display the manifest parser."),
+        _SHARED.replace("A damaged manifest arrived.", "I need the manifest parser."),
+    ],
+)
+def test_extra_clauses_and_incomplete_predicates_are_not_simple_requests(query: str) -> None:
+    files = _files(
+        _STORES.replace(
+            "data.receipt",
+            "data.retry() or data.receipt or data.offline or data.online or data.late or data.next or data.overnight",
+        )
+    )
+    reader = Mock(side_effect=AssertionError)
+    catalog = _catalog(_listing(files))
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    assert deferred and eager
+    assert not deferred.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
+    assert not eager.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_a_modifier_outside_the_report_requires_local_support() -> None:
+    query = _SHARED.replace("check the receipt", "check the archived receipt")
+    assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+    body = _STORES.replace("data.receipt", "data.archived_receipt")
+    assert _local(first=body, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
+        _PAIR[0],
+    )

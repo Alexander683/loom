@@ -489,6 +489,8 @@ one file that declares both classes. Each class needs a direct method
 with a condition. Both method bodies must use the same word from the
 report. Each needs a distinct object from its question. For example,
 “check damaged receipts” needs an identifier containing “receipt”.
+This check accepts one verb and a simple object with at most one
+modifier. The modifier must appear in the report or the source file.
 The check skips hyphenated objects and ambiguous endings such as
 “daily”. The file must rank first locally without a tie. A class name
 in a comment cannot establish a match.
