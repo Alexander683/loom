@@ -565,19 +565,20 @@ def test_acronyms_cannot_cross_reinsertions(label: str, valid: bool, protocols: 
         ("items", "record", False),
     ],
 )
+@pytest.mark.parametrize("protocol", ["http", "https"])
 def test_an_acronym_can_name_a_value_checked_against_the_same_key(
-    table: str, value: str, valid: bool
+    table: str, value: str, valid: bool, protocol: str
 ) -> None:
     source = f"""class MoveStack:
     def move(self, entry):
         self.items[entry] = self.items.pop(entry)
 
-    def find(self, uri):
+    def find(self, {protocol}):
         for entry, record in self.{table}.items():
-            if uri.contains({value}):
+            if {protocol}.contains({value}):
                 return record
 """
-    files = {**_FILES, _PAIR[1]: source.replace("uri", "http")}
+    files = {**_FILES, _PAIR[1]: source}
     local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
     assert local
     for label in ("HTTP", "HTTPS"):
@@ -585,7 +586,7 @@ def test_an_acronym_can_name_a_value_checked_against_the_same_key(
             f"Where does MoveStack move older {label} entries behind the newer one? {_REPORT}"
         )
         assert local.shortlist(question, expected_commit=_COMMIT) == (
-            (_PAIR[1],) if valid and label == "HTTP" else ()
+            (_PAIR[1],) if valid and label == protocol.upper() else ()
         )
 
 
@@ -595,3 +596,23 @@ def test_a_formatting_default_can_describe_a_guarded_indent() -> None:
     local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
     q = f"Where does TaxService decide to indent the charge in retail mode when I leave formatting at its default? {_REPORT}"
     assert local and local.shortlist(q, expected_commit=_COMMIT) == (_PAIR[1],)
+
+
+@pytest.mark.parametrize("protocol", ["http", "https"])
+def test_a_guard_keeps_the_exact_protocol_on_its_operand(protocol: str) -> None:
+    service = f"""class RequestLogger:
+    def emit(self, {protocol}_request):
+        if self.debug:
+            return self.log({protocol}_request)
+"""
+    files = {**_FILES, _PAIR[1]: service}
+    catalog = _catalog(_listing(files))
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(Mock(return_value=files), expected_commit=_COMMIT),
+    ):
+        assert local
+        for label in ("HTTP", "HTTPS"):
+            query = f"Where does RequestLogger decide to log the {label} request in debug mode? {_REPORT}"
+            expected = (_PAIR[1],) if label == protocol.upper() else ()
+            assert local.shortlist(query, expected_commit=_COMMIT) == expected

@@ -63,11 +63,18 @@ _Words = frozenset[bytes]
 _Invocation = tuple[_Words, tuple[_Words, ...]]
 
 
-def _key(field: bytes, name: bytes, words: Callable[[str], _Words]) -> MappingKey:
-    # Stemming helps match plural nouns but can turn HTTPS into HTTP.
+def _exact(part: bytes) -> bytes:
+    # Keep exact spellings separate from the stemmed terms on the same operand.
+    return sha256(b"=" + part.lower()).digest()
+
+
+def _spellings(name: bytes) -> _Words:
     parts = re.findall(rb"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+[0-9]*|[A-Z]+[0-9]*", name)
-    spellings = frozenset(sha256(part.lower()).digest() for part in parts)
-    return MappingKey(field, words(name.decode()), spellings)
+    return frozenset(_exact(part) for part in parts)
+
+
+def _key(field: bytes, name: bytes, words: Callable[[str], _Words]) -> MappingKey:
+    return MappingKey(field, words(name.decode()), _spellings(name))
 
 
 def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[bytes, _Words, bytes] | None:
@@ -95,7 +102,7 @@ def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[bytes, _Word
         or pair[1] != check[2]
     ):
         return None
-    return sha256(source[1]).digest(), words(pair[1].decode()), sha256(check[1].lower()).digest()
+    return sha256(source[1]).digest(), words(pair[1].decode()), _exact(check[1])
 
 
 def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[MappingKey, ...]:
@@ -195,8 +202,11 @@ def guarded_action(
         return None
     if call not in calls:
         return None
+    # Expand only guarded calls. Stemming alone can match an HTTPS
+    # request to an HTTP operand even when a different branch handles it.
+    operands = call_objects(call, lambda name: words(name) | _spellings(name.encode()))
     if fn.text != b"setdefault":
-        return calls[call]
+        return calls[call][0], operands
     args = call.child_by_field_name("arguments")
     if (
         args
@@ -207,7 +217,7 @@ def guarded_action(
     ):
         match = re.fullmatch(rb"""['"]([a-z_]+)['"]""", field.text or b"")
         if match:
-            return words(leading(match[1].decode())), calls[call][1]
+            return words(leading(match[1].decode())), operands
     return None
 
 
@@ -236,6 +246,7 @@ class Question(NamedTuple):
             if not decision or not all(tuple(terms(w)) for w in decision[2].split()):
                 return False
             choice, subject, mode = (set(terms(part)) for part in decision.groups()[:3])
+            subject.update(_exact(w.encode()) for w in decision[2].split() if w.isupper())
             if (
                 (option := decision[4])
                 and not (
@@ -250,7 +261,8 @@ class Question(NamedTuple):
                     any(subject <= arg for arg in objects)
                     or (
                         decision[2].isupper()
-                        and subject <= set(terms(self.owner.name))
+                        and subject
+                        <= (set(terms(self.owner.name)) | _spellings(self.owner.name.encode()))
                         and bool(objects[0].intersection(terms("setdefault")))
                     )
                 )
@@ -289,7 +301,7 @@ def _moves(
 ) -> bool:
     """A qualifier describes one key or an object tested against that key on the same mapping."""
     noun = frozenset(terms(movement[2]))
-    modifier = sha256(movement[1].lower().encode()).digest() if movement[1] else None
+    modifier = _exact(movement[1].encode()) if movement[1] else None
     if not noun or movement[1] and not tuple(terms(movement[1])):
         return False
     qualified = (
