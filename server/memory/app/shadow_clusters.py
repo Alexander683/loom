@@ -61,11 +61,13 @@ shadow's target and waits out every start inside the fill limit before it delete
 shadow's copy rows and the scope's centroids. A stamp writes neither the fill's cursor
 nor a check's recall reference, keys of the shadow's memories (`_MEMORY_KEYS`): a turn
 writes them back only once it read that the reset is still its build's, so a turn an
-erasure outlived does not write them into the row the erasure deleted. Nothing runs
-while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a
-shadow's memories with no copy row, or with every index turned off for the deployment.
-Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal path
-`vector_index.ivf_build`, which records none.
+erasure outlived does not write them into the row the erasure deleted; the fill writes
+its cursor after each stamp of a batch it copies (`_keep_cursor`), so a pass that ends
+early goes on from the last batch it copied. Nothing runs while a process below
+`vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a shadow's memories with no
+copy row, or with every index turned off for the deployment. Outcomes are named
+`shadow_ivf.<outcome>`; the deletes run on the journal path `vector_index.ivf_build`,
+which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -97,8 +99,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexState
 from server.embedding import get_embedder
-from server.knowledge.app import shadow_clusters as documents_shadow_clusters
-from server.knowledge.app import shadow_routers
+from server.knowledge.app import shadow_routers, shadow_training
 from server.knowledge.domain import shadow_clusters as domain
 from server.memory.app import vector_ivf_build
 from server.memory.app.vector_ivf_build import FACTS, ONE_CLUSTER, PASSED, SPENT, Stopped
@@ -405,15 +406,21 @@ def _plan(t: _Turn, rows: Mapping[int, int], *, first: int) -> list[domain.SetRu
 async def _fill(t: _Turn) -> str | None:
     """Fill the shadow's copy and delete its dead rows; then train, or serve it as one
     cluster when no label set is large enough to cluster. None once the build went on.
-    A fill the pass's budget cut keeps its cursor only under the build's reset: the
-    cursor, a key of the shadow's memories, is out of the detail until then."""
+    The cursor, a key of the shadow's memories, is written only once a read found the
+    reset still the build's: after each stamp of a batch the walk copies
+    (`_keep_cursor`), and when the pass's budget cut the fill. A pass that ends
+    otherwise leaves the next one the start of the last batch it copied."""
     d = t.detail
     try:
         cursor, ended = await vector_ivf_build.back_fill(
-            t, str(d.pop(_CURSOR, None) or ""), value=vi.CLUSTERING
+            t,
+            str(d.pop(_CURSOR, None) or ""),
+            value=vi.CLUSTERING,
+            reached=functools.partial(_keep_cursor, t),
         )
     except Stopped:
         return "waiting"
+    d.pop(_CURSOR, None)
     if ended:
         await vector_ivf_build.delete_dead(t, every=True)
     if not ended or t.env.spent():
@@ -430,6 +437,15 @@ async def _fill(t: _Turn) -> str | None:
     d["phase"] = vi.PHASE_TRAIN
     await t.write(vi.CLUSTERING)
     return None
+
+
+async def _keep_cursor(t: _Turn, cursor: str) -> None:
+    """Write the fill's `cursor` into the build row right after a stamp read that the
+    state still asks for the build: an erasure since waits that stamp out for the fill
+    limit before it deletes the row, so this write lands before the delete, as the
+    batch's copy rows do."""
+    t.detail[_CURSOR] = cursor
+    await t.write(vi.CLUSTERING)
 
 
 async def _one_cluster(t: _Turn) -> str:
@@ -468,7 +484,7 @@ async def _train(t: _Turn) -> str | None:
     d[_NUMBERED] = g
     planned = _plan(t, rows, first=ivf.next_cid({c for by in sizes.values() for c in by}))
     deadline = min(env.deadline, time.monotonic() + vi.FILL_SECONDS)
-    trained = await documents_shadow_clusters.train_sets(
+    trained = await shadow_training.train_sets(
         t.org,
         t.namespace,
         planned,

@@ -30,7 +30,8 @@ period, or a ready one that names no generation left as it is; an hourly look th
 misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
 and a stamp that writes a fill's cursor or a check's recall reference, at a batch the
 fill copies, a check's end or a purge, or a cut check or fill whose reset moved that
-writes the row at all.
+writes the row at all; a fill that ends past a batch it copied and leaves the next pass
+no cursor, or one that keeps a batch's start before its stamp read the reset.
 """
 
 from __future__ import annotations
@@ -52,8 +53,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.copy_fill import FILL_SET_ID
 from server.erasure.app import saga_steps
-from server.knowledge.app import shadow_clusters as documents_shadow_clusters
-from server.knowledge.app import shadow_routers
+from server.knowledge.app import shadow_routers, shadow_training
 from server.knowledge.domain import shadow_clusters as domain
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import shadow_clusters as app
@@ -174,7 +174,7 @@ def _turn(
 async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The build trains through the documents shadows' `train_sets` with its own copy's
+    """The build trains through the shadows' shared `train_sets` with its own copy's
     sampler: each planned set is sampled from its own key range; a set whose sample gives
     no two clusters takes none, and the next set's run starts where the last one ended."""
     rng = np.random.default_rng(1)
@@ -192,7 +192,7 @@ async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
     rows = {4: 400, 9: 300, 11: 600}
 
     async def train(planned: list[domain.SetRun], deadline: float) -> domain.Trained | None:
-        return await documents_shadow_clusters.train_sets(
+        return await shadow_training.train_sets(
             ORG,
             SHADOW,
             planned,
@@ -1212,16 +1212,19 @@ async def test_a_fill_the_budget_cut_keeps_its_cursor_only_under_the_build_s_res
     it, goes on from the cursor the last pass kept and keeps its own in the build row for
     the next pass. The cursor is a key of the shadow's memories, and an erasure may have
     deleted the row since the pass read it: the stamp of a batch the walk copies writes
-    no cursor, and a fill that a reset outlived writes nothing more."""
+    no cursor, the batch's start is kept once that stamp read the reset, and a fill that
+    a reset outlived writes nothing more."""
     world = _Build(monkeypatch)
     world.asked = asked
     deletes: list[bool] = []
     walked: list[str] = []
 
-    async def back_fill(t: Any, after: str, *, value: str) -> tuple[str, bool]:
+    async def back_fill(t: Any, after: str, *, value: str, reached: Any) -> tuple[str, bool]:
         walked.append(after)
-        if copied and not await t.stamp_start(value):
-            raise vector_ivf_build.Stopped
+        if copied:
+            if not await t.stamp_start(value):
+                raise vector_ivf_build.Stopped
+            await reached(after)
         return "bot/u-1/-/deploy_window", ended
 
     async def delete_dead(t: Any, *, every: bool) -> int:
@@ -1242,8 +1245,66 @@ async def test_a_fill_the_budget_cut_keeps_its_cursor_only_under_the_build_s_res
     assert len(stamps) == int(copied) and all(app._CURSOR not in w for w in stamps)
     kept = [(value, written) for value, written, stamp in world.writes if not stamp]
     if asked:
-        ((value, written),) = kept
+        *batches, (value, written) = kept
         assert got == value == vi.CLUSTERING
         assert written[app._CURSOR] == "bot/u-1/-/deploy_window"
+        starts = [w[app._CURSOR] for _v, w in batches]
+        assert starts == (["bot/u-1/-/build_notes"] if copied else [])
     else:
         assert (got, kept) == ("waiting", [])
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_fill_that_ends_past_a_copied_batch_leaves_the_next_pass_its_start(
+    monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    """A pass that ends inside the walk, by a failure or a restart, leaves the build row
+    the start of the last batch it copied: the walk hands that start to the turn once the
+    batch's stamp read the reset, before the batch copies, and the turn writes it. A
+    batch with nothing to copy stamps nothing and keeps nothing, and one whose stamp
+    found the reset moved keeps nothing either."""
+    world = _Build(monkeypatch)
+    world.asked = asked
+    ranges = iter(
+        [
+            ("bot/u-1/-/deploy_window", False),
+            ("bot/u-2/-/notes", False),
+            ("bot/u-3/-/runbook", True),
+        ]
+    )
+    fills: list[tuple[str, int]] = []
+
+    async def batch_end(copy: Any, org: str, shadow: str, **_: Any) -> tuple[str, bool]:
+        assert shadow == SHADOW
+        return next(ranges)
+
+    async def missing(copy: Any, org: str, shadow: str, *, after: str, **_: Any) -> int:
+        return 0 if after == "bot/u-1/-/deploy_window" else 5
+
+    async def fill(copy: Any, org: str, shadow: str, *, after: str, **_: Any) -> None:
+        fills.append((after, len(world.writes)))
+        if after == "bot/u-2/-/notes":
+            raise ConnectionError("reset by peer")
+
+    monkeypatch.setattr(store, "batch_end", batch_end)
+    monkeypatch.setattr(store, "missing", missing)
+    monkeypatch.setattr(store, "fill", fill)
+    t = _turn({"reset": RESET, app._CURSOR: "bot/u-1/-/build_notes"}, reset=RESET)
+
+    if not asked:
+        assert await app._fill(t) == "waiting"
+        ((_value, written, stamp),) = world.writes
+        assert stamp == (vi.FILL_STARTED_AT,) and app._CURSOR not in written
+        assert fills == []
+        return
+    with pytest.raises(ConnectionError):
+        await app._fill(t)
+
+    # Each copied batch: its stamp, with no cursor, then its start, then its copy.
+    assert fills == [("bot/u-1/-/build_notes", 2), ("bot/u-2/-/notes", 4)]
+    assert [(stamp, written.get(app._CURSOR)) for _v, written, stamp in world.writes] == [
+        ((vi.FILL_STARTED_AT,), None),
+        ((), "bot/u-1/-/build_notes"),
+        ((vi.FILL_STARTED_AT,), None),
+        ((), "bot/u-2/-/notes"),
+    ]

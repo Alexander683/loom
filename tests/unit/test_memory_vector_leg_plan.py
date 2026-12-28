@@ -8,7 +8,8 @@ is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass 
 candidate ceiling or rows past the rescoring bound; a readable shadow's clusters read
 outside the label sets the reader holds there or whole, read only once the namespace's
 graph read ended, sent beside a plan that scans on what the process holds, kept or read
-on beside a plan that scans, or a failed read of them served;
+on beside a plan that scans, or a failed read of them served; a count of the shadow's
+heads whose filter reads the shadow's categories rather than the request's;
 filters or label removals that keep a small share of the scope's index rows read through
 the graph, removals named as filters, a count that found no row or failed read as a
 share, one past its time limit that turns the graph off rather than serve it with the
@@ -463,7 +464,7 @@ class _ShadowCH(_CH):
         self.shadow, self.after = shadow, after
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if KEPT in sql and (params or {}).get("ns") == SHADOW:
+        if KEPT in sql and (params or {}).get("counted_ns") == SHADOW:
             self.calls.append((sql, dict(params), dict(kw.get("settings") or {})))
             if self.after is not None:
                 await asyncio.wait_for(self.after.wait(), 1)
@@ -496,7 +497,7 @@ async def test_a_readable_shadow_leaves_the_namespace_s_share_its_own(
 
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
     assert plan.fact_keys is None
-    assert sorted(c[1]["ns"] for c in ch.counts(KEPT)) == sorted([NS, SHADOW, SHADOW])
+    assert sorted(c[1]["counted_ns"] for c in ch.counts(KEPT)) == sorted([NS, SHADOW, SHADOW])
     assert world["reads"] == [] and shadow["reads"] == []
 
 
@@ -552,7 +553,7 @@ async def test_a_readable_shadow_s_read_weighs_its_own_share(
     plan = await _plan(q, ch)
 
     assert plan.leg.skipped == skipped
-    counted = [c for c in ch.counts(KEPT) if c[1]["ns"] == SHADOW]
+    counted = [c for c in ch.counts(KEPT) if c[1]["counted_ns"] == SHADOW]
     assert len(counted) == 2
     label = names_sql(q, {})
     assert all(label in sql for sql, _params, _settings in counted)
@@ -566,6 +567,23 @@ async def test_a_readable_shadow_s_read_weighs_its_own_share(
     (read,) = shadow["reads"]
     assert read["count"] == (filtered if raised else wanted)
     assert world["reads"][0]["count"] == wanted
+
+
+async def test_a_readable_shadow_s_counts_keep_the_request_s_category_filter(
+    world: dict[str, Any], shadow: dict[str, Any]
+) -> None:
+    """A category filter reads the categories of the request's namespace, in the fact
+    statement and in the counts of the shadow's heads alike: each count binds the
+    namespace whose heads it counts apart from `ns`, which the filter names."""
+    ch = _ShadowCH(shadow=(100, 100), kept=100, n=100)
+
+    plan = await _plan(_q(category="runbooks", label=SHADOW_READER), ch)
+
+    assert (plan.leg.method, plan.leg.skipped) == ("hnsw", None)
+    assert plan.fact_keys == (*KEYS, *SHADOW_KEYS)
+    filtered = [c for c in ch.counts(KEPT) if "{category:String}" in c[0]]
+    assert sorted(c[1]["counted_ns"] for c in filtered) == sorted([NS, SHADOW])
+    assert all(c[1]["ns"] == NS for c in filtered)
 
 
 async def test_filters_that_keep_a_small_share_are_scanned(

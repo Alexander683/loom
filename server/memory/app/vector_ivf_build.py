@@ -339,11 +339,19 @@ async def _phases(t: _Turn) -> str:
             return done
 
 
-async def back_fill(t: CopyTurn, after: str, *, value: str) -> tuple[str, bool]:
+async def back_fill(
+    t: CopyTurn,
+    after: str,
+    *,
+    value: str,
+    reached: Callable[[str], Awaitable[object]] | None = None,
+) -> tuple[str, bool]:
     """Copy the heads the copy lacks into its fresh tier, a range of the base table at a
     time from the cursor `after`, each batch that copies one stamped first with the build
     row left as `value`, until the pass's budget is spent: the cursor reached, and
-    whether the walk ended. A reset since the build began stops it (`Stopped`)."""
+    whether the walk ended. `reached` takes the cursor such a batch starts from once its
+    stamp read that the state still asks for the build, before the batch copies. A reset
+    since the build began stops it (`Stopped`)."""
     env, kind = t.env, t.kind
     while not env.spent():
         upto, last = await copy_repo.batch_end(
@@ -356,6 +364,8 @@ async def back_fill(t: CopyTurn, after: str, *, value: str) -> tuple[str, bool]:
         ):
             if not await t.stamp_start(value):
                 raise Stopped
+            if reached is not None:
+                await reached(after)
             await copy_repo.fill(
                 kind.copy,
                 t.org,

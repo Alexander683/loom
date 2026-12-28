@@ -715,11 +715,12 @@ and the label sets the reader holds there (`access_sets.shadow_ranges`), each cl
 set within its fresh tier, its emptied clusters and the clusters nearest the query
 (`shadow_clusters.routed`), codes first at the multiplier its check settled on, and the
 fact statement ranks every key's rows of both namespaces under its label condition,
-which decides. The shadow's counts and read go out beside the namespace's own, so they
-add no round trip, and their keys are dropped when the namespace's plan turns to the
-scan. Each side's filter share is its own: the namespace's counts read its own
-heads, and the shadow's read asks for the candidates the share of its readable heads the
-request's filters keep calls for, below `vector_filter_postfilter_min_share` the scan.
+which decides. The shadow's counts and read start once the namespace's plan waits on a
+statement, so they add no round trip, and stop when that plan turns to the scan: a plan
+that scans on the state the process holds sends none of them. Each side's filter share
+is its own: the namespace's counts read its own heads, and the shadow's read asks for
+the candidates the share of its readable heads the request's filters keep calls for,
+below `vector_filter_postfilter_min_share` the scan.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
 on a scan or building, a reader whose label sets of the shadow the loader could not
 read whole or who holds more than 1,024 of them, or a process below migration 500. A
@@ -732,6 +733,8 @@ of the target and the target's `build/memory/derived` row, whose fill cursor and
 reference hold keys of the shadow's memories. A turn of the build writes those keys back
 only once it read that the target's reset is still its build's, and a stamp of its start
 writes neither, so a turn the erasure outlived does not write them into the deleted row.
+The fill writes its cursor after each stamp of a batch it copies, so a pass that ends
+early goes on from the last batch it copied.
 Nothing of it runs, and no set of `ivf` on the scope is accepted, while a process below
 migration 500 is live ([rolling upgrades](rolling-upgrades.md), rule 1002).
 
