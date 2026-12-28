@@ -248,6 +248,15 @@ def _get(expr: ast.expr, row: str) -> str:
     return ""
 
 
+def replacements(tree: ast.Module) -> set[tuple[str, str]]:
+    """Class bodies can replace a property when the module loads."""
+    return {
+        (_name(n.value), n.attr)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))
+    }
+
+
 def private(name: str) -> bool:
     return name.startswith("__") and not name.endswith("__")
 

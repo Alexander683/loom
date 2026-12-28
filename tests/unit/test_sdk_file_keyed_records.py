@@ -251,3 +251,16 @@ def test_a_private_global_in_the_class_can_replace_the_import():
         for path, text in _SOURCE.items()
     }
     _check(sources, _QUERY, (), links=_CALL)
+
+
+@pytest.mark.parametrize("step", ["Inventory.products = None", "del Inventory.products"])
+def test_a_sibling_class_can_replace_a_property_at_import(step):
+    sources = dict(_SOURCE)
+    sources[_FILES[1]] += f"\nclass Override:\n    {step}\n"
+    _check(sources, _QUERY, (), links=_CALL)
+
+
+def test_a_property_on_an_unrelated_class_does_not_replace_the_target():
+    sources = dict(_SOURCE)
+    sources[_FILES[1]] += "\nclass Other:\n    pass\nclass Override:\n    Other.products = None\n"
+    _check(sources, _QUERY, _FILES, links=_CALL)

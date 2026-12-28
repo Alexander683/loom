@@ -550,6 +550,7 @@ class ResultIndex:
         self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
+        self._replacements = cache(file_keyed_records.replacements)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
         self._functions: dict[_Declaration, _Function] = {}
@@ -592,6 +593,7 @@ class ResultIndex:
             if (
                 not use
                 or self._bindings(tree)[fn.name]
+                or (cls.name, fn.name) in self._replacements(tree)
                 or any(self._bindings(s)["property"] for s in (tree, cls))
                 or not self._scope(tree).redirected.isdisjoint(("property", fn.name))
                 # Private globals in a nested class can replace a module binding.
