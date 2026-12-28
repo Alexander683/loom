@@ -205,3 +205,47 @@ def test_unrelated_values_and_actions_do_not_establish_the_requested_operation(
     data = _files(body)
     local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
     assert local and not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "OrderPage uses TaxService and the OrderPage code is necessary. " + _ASK,
+        "OrderPage calls TaxService and I require OrderPage. " + _ASK,
+        _SAVED.replace("the page requests", "the page at HEAD requests"),
+        _QUERY.replace("a discount", "no discount"),
+    ],
+)
+def test_do_not_narrow_a_second_request_revision_or_negation(question: str) -> None:
+    data = _files(_CACHE if "HEAD" in question else _OWNER)
+    cat = _catalog(_listing(data))
+    local = cat.with_sources(data, expected_commit=_COMMIT)
+    assert local
+    for source in (cat, local):
+        assert source.shortlist(question, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    ("question", "owner"),
+    [
+        (_QUERY, _OWNER.replace("if bill.coupons:", "if bill.coupons is None:")),
+        (
+            _QUERY,
+            _OWNER.replace(
+                "if bill.coupons:",
+                "if bill.vip:\n            return self.amount - bill.fee\n        if bill.coupons:",
+            ).replace("self.amount - bill.discount", "bill.discount"),
+        ),
+        (
+            _CONTAINER,
+            _CHECK.split("    def export")[0]
+            + "    def recognizes(self, key): return key in self.names",
+        ),
+        (_CONTAINER, _CHECK.replace("payload[key]", "self.values[key]")),
+        (_CONTAINER, _CHECK.replace("return {key:", "return {'fixed':")),
+    ],
+)
+def test_the_checked_value_must_reach_the_requested_result(question: str, owner: str) -> None:
+    data = _files(owner)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)

@@ -15,6 +15,7 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     class_report,
+    class_request,
 )
 
 if TYPE_CHECKING:
@@ -93,6 +94,49 @@ def _registry(statement: Node, words: Callable[[str], frozenset[bytes]]) -> froz
     return frozenset()
 
 
+def _handling(step: Node, tail: list[Node], words: Callable[[str], frozenset[bytes]]) -> Result:
+    """The emitted dictionary must use the extracted key and its value."""
+    if (
+        step.type != "expression_statement"
+        or len(tail) != 1
+        or tail[0].type != "return_statement"
+        or tail[0].end_byte - step.start_byte > 512
+    ):
+        return Result()
+    pair = re.fullmatch(rb"(\w+) = next\(iter\((\w+)\)\)", step.text or b"")
+    if not pair:
+        return Result()
+    try:
+        tree = ast.parse(tail[0].text or b"")
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return Result()
+    match tree.body:
+        case [
+            ast.Return(
+                ast.Dict(
+                    [out],
+                    [
+                        ast.Call(
+                            ast.Attribute(_, name),
+                            [ast.Subscript(ast.Name(source), ast.Name(key))],
+                            [],
+                        )
+                    ],
+                )
+            )
+        ] if key.encode() == pair[1] and source.encode() == pair[2] and source != key:
+            if isinstance(out, ast.Name) and out.id == key:
+                return Result(transform=words(name))
+            if isinstance(out, ast.JoinedStr) and any(
+                isinstance(n, ast.FormattedValue)
+                and isinstance(n.value, ast.Name)
+                and n.value.id == key
+                for n in out.values
+            ):
+                return Result(transform=words(name))
+    return Result()
+
+
 def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
     """Keep the returned value separate from other identifiers in the method."""
     empty = Result()
@@ -101,8 +145,10 @@ def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
         return empty
     if step.type == "return_statement":
         return Result(registry=_registry(step, words))
+    steps = [n for n in body.named_children if not n.is_extra]
+    tail = steps[steps.index(step) + 1 :]
     if step.type != "if_statement":
-        return empty
+        return _handling(step, tail, words)
     test = step.child_by_field_name("condition")
     block = step.child_by_field_name("consequence")
     if not test or not block or test.end_byte - test.start_byte > 128:
@@ -115,9 +161,16 @@ def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
         return Result(cached=words(checked[1].decode()))
     # Both paths must return a value. Check the operation on the path
     # where the caller supplies the input named in the condition.
-    last = next((n for n in reversed(body.named_children) if not n.is_extra), None)
+    if not tail or any(
+        n.type != "expression_statement"
+        or not n.named_child_count
+        or n.named_child(0).type != "assignment"
+        for n in tail[:-1]
+    ):
+        return empty
+    last = tail[-1]
     if (
-        not last
+        sum(not n.is_extra for n in block.named_children) != 1
         or last.type != "return_statement"
         or not last.named_child_count
         or step.child_by_field_name("alternative")
@@ -126,9 +179,18 @@ def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
     ordinary, guarded = last.named_child(0), result.named_child(0)
     if test.type == "not_operator":
         ordinary, guarded = guarded, ordinary
+        if not test.named_child_count:
+            return empty
+        test = test.named_child(0)
+    if test.type != "attribute" and not (
+        test.type == "call"
+        and (callee := test.child_by_field_name("function"))
+        and (callee.text or b"").endswith(b".get")
+    ):
+        return empty
     if ordinary.type != "attribute" or guarded.type not in ("call", "binary_operator"):
         return empty
-    return Result(operation=guarded.type)
+    return Result(operation=guarded.type, condition=words((test.text or b"").decode()))
 
 
 class Subject(NamedTuple):
@@ -165,7 +227,7 @@ class Subject(NamedTuple):
                 details
                 and prop
                 and any(details <= m.returned.registry for m in members)
-                and any(not m.returned.registry and prop | details <= m.body for m in members)
+                and any(details <= m.returned.transform and prop <= m.body for m in members)
             )
         expected = frozenset(terms(self.operand))
         tail = frozenset(terms(" ".join(self.clause.split()[-2:])))
@@ -177,8 +239,7 @@ class Subject(NamedTuple):
                 expected <= m.operation
                 and m.returned.operation == operation
                 and tail <= m.body
-                and m.conditions
-                and bool(tail & m.conditions[0])
+                and bool(tail & m.returned.condition)
                 for m in members
             )
         )
@@ -197,6 +258,7 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
     return (
         not _OTHER_INTENT.search(text)
         and not revision_constraint(text)
+        and not class_request(re.sub(r"^(?:I|We) (?:noticed|saw|observed) ", "", text))
         and not re.search(
             r"\b(?:requested|mandatory|desired|second|first|target|wanted|too|last|provided|listed)\b",
             text,
@@ -235,6 +297,10 @@ def request(catalog: FileCatalog, query: str) -> Subject | None:
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(question)
         or _SCOPE.search(query)
+        or (relation != "whose" and revision_constraint(clause))
+        or re.search(
+            r"\b(?:no|none|missing|absent|empty|unless|instead|nor|neither)\b", clause, re.I
+        )
         or _COMMAND.search(query)
         or re.search(
             r"\b(?:and|or|if|to|when|that|then|also|not|never|except|no)\b",

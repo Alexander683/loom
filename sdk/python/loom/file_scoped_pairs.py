@@ -194,6 +194,8 @@ class Rejection(NamedTuple):
 class Result(NamedTuple):
     cached: _Words = frozenset()
     registry: _Words = frozenset()
+    transform: _Words = frozenset()
+    condition: _Words = frozenset()
     operation: str = ""
 
 
