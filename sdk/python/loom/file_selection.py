@@ -364,9 +364,6 @@ _OPERATION = re.compile(
 
 def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
     """Compare an explicit verb, excluding the actor and the name of the file."""
-    action = re.sub(
-        r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
-    )
     match = _OPERATION.fullmatch(action)
     if not match or _mentions_stem(action, stem) or _REFERENCE_WORD.search(match[2]):
         return ""
@@ -406,11 +403,17 @@ def _competing_declaration(
     if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
         # A filename from the report cannot establish an order between
         # actions. Require declaration evidence on both sides of the event.
+        action = re.sub(
+            r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
+        )
         steps = re.split(r"\b(?:before|after)\b", action, flags=re.I)
+        # The relative pronoun in "the function that" refers to the
+        # requested function. Only its arguments can refer to the report.
+        operation = _OPERATION.fullmatch(action)
         if (
             len(steps) == 2
             and not _mentions_stem(action, stem)
-            and not _REFERENCE_WORD.search(action)
+            and not _REFERENCE_WORD.search(operation[2] if operation else action)
             and any(
                 names.isdisjoint(
                     _root(w) for w in re.findall("[a-z]{3,}", step.lower()) if w not in _CONNECTIVES

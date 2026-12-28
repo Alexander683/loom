@@ -167,3 +167,36 @@ def test_the_index_must_identify_the_function_containing_the_filter(mismatch):
 )
 def test_reversing_the_order_or_changing_the_subject_is_unsupported(query):
     _check(_FILES, query)
+
+
+@pytest.mark.parametrize("opening", ["Inspect", "Open", "List", "Search for"])
+def test_a_second_request_cannot_be_accepted_as_background(opening):
+    _check(_FILES, _QUERY.replace("Our", opening + " the"))
+
+
+@pytest.mark.parametrize(
+    ("report", "other"),
+    [
+        (_REPORT, "playlist_groups"),
+        ("The dashboard lists music entries by tag during playback. ", "during_playback"),
+    ],
+)
+def test_the_direction_of_the_facet_identifies_the_collection(report, other):
+    renamed = _SOURCE.replace("read_music_entries", "read_" + other)
+    _check({**_FILES, _OWNER: renamed}, report + _ASK)
+    _check({**_FILES, "src/also.py": renamed}, report + _ASK, (_OWNER,))
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Two dashboard widgets read different tags of music entries. ",
+        "Several clients fetch music entries by tag. ",
+    ],
+)
+def test_a_counted_subject_can_describe_a_read(report):
+    _check(_FILES, report + _ASK, (_OWNER,))
+
+
+def test_a_counted_subject_cannot_hide_a_request():
+    _check(_FILES, "Two users inspect tablets read tags of music entries. " + _ASK)

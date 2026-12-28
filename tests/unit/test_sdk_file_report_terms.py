@@ -259,6 +259,8 @@ def test_a_preposition_does_not_establish_the_requested_object(language: str) ->
     [
         ("Where is the full list saved before a tag filter limits the output?", False),
         ("Where does the server rotate keys after a session expires?", False),
+        ("Find the function that rotates keys after a session expires.", False),
+        ("Find the function that rotates its keys after a session expires.", True),
         ("Where is the invoice saved before a tag filter limits the output?", True),
         ("Where are its keys rotated after a session expires?", True),
     ],

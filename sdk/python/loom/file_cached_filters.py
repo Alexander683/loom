@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import _COMMAND, _REQUEST, sentences
+from loom.file_intent import sentences, simple_report
 from loom.file_lookups import _body, _function, _params
 from loom.file_selection import _ordered_anchors, _separate_request
 from loom.file_validators import _bindings
@@ -34,12 +34,40 @@ class Site(NamedTuple):
 
 
 class Request(NamedTuple):
-    subjects: frozenset[tuple[bytes, ...]]
+    subject: tuple[bytes, ...]
     facet: bytes
 
     def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...]:
-        paths = {s.path for s in sites if s.subject in self.subjects and s.facet == self.facet}
+        paths = {s.path for s in sites if s.subject == self.subject and s.facet == self.facet}
         return tuple(paths) if len(paths) == 1 else ()
+
+
+def _subject(report: str, terms: _Terms, facet: bytes) -> tuple[bytes, ...]:
+    # A counted plural can describe the readers of the collection. Keep
+    # its nouns in the check for a separate request.
+    text = re.sub(
+        r"^(?:two|three|several|multiple) ((?:[a-z]+ ){0,2}[a-z]+s) (?:read|access|view|fetch) ",
+        r"The \1 use ",
+        report,
+        flags=re.I,
+    )
+    if not simple_report(text):
+        return ()
+    words = report.lower().split()
+    hits = [i for i, word in enumerate(words) if tuple(terms(word)) == (facet,)]
+    if len(hits) != 1:
+        return ()
+    i = hits[0]
+    # In "tags of music entries" the collection follows the facet.
+    # In "music entries by tag" it precedes it. The other side may
+    # describe a different collection.
+    after = words[i + 1 : i + 2] == ["of"]
+    before = i > 0 and words[i - 1] == "by"
+    if before == after:
+        return ()
+    if before:
+        return tuple(terms(" ".join(words[: i - 1])))[-2:]
+    return tuple(terms(" ".join(words[i + 2 :])))[:2]
 
 
 def request(query: str, terms: _Terms) -> Request | None:
@@ -54,29 +82,21 @@ def request(query: str, terms: _Terms) -> Request | None:
     by = _FILTER.fullmatch(second) or re.fullmatch(r"filtering by ([a-z]+)", second)
     if not store or not by or len(facet := tuple(terms(by[1]))) != 1:
         return None
-    candidates: tuple[tuple[bytes, ...], ...]
     if len(parts) == 1:
-        candidates = (tuple(terms(store[1])),)
+        subject = tuple(terms(store[1]))
     else:
         report = parts[0]
         if (
             store[1] not in _COLLECTIONS
             or report.asked
-            or _COMMAND.match(report.action)
-            or _REQUEST.search(report.action)
             or not re.fullmatch("[A-Za-z ]+", report.text)
             or report.has("and", "or", "not", "never", "no", "only", "also", "then")
         ):
             return None
-        words = tuple(terms(report.text))
-        if words.count(facet[0]) != 1:
-            return None
-        # Both "tags of music entries" and "music entries by tag" bind
-        # the filter to a neighbouring pair of words in the declaration.
-        i = words.index(facet[0])
-        candidates = (words[:i][-2:], words[i + 1 : i + 3])
-    subjects = frozenset(s for s in candidates if len(s) == len(set(s)) == 2 and facet[0] not in s)
-    return Request(subjects, facet[0]) if subjects else None
+        subject = _subject(report.text, terms, facet[0])
+    if len(subject) != 2 or subject[0] == subject[1] or facet[0] in subject:
+        return None
+    return Request(subject, facet[0])
 
 
 def _refill(expr: ast.expr) -> str:
