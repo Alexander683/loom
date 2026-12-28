@@ -51,8 +51,21 @@ async def test_a_competing_filename_must_support_the_question_itself(
     files = _files(language)
     guard = "src/guards." + language
     files[guard] = files[guard].replace("reject", competitor)
+    await _check_competing_action(files, _REPORT + question)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+async def test_a_report_can_start_with_the_noun_list(language: str) -> None:
+    await _check_competing_action(_files(language), "List rendering for invoices fails. " + _ASK)
+
+
+async def test_a_cache_question_cannot_hide_a_list_request() -> None:
+    query = "List the functions. Where is the invoice saved before a tag filter limits the output?"
+    await _check_competing_action(_files("py"), query)
+
+
+async def _check_competing_action(files: dict[str, str], query: str) -> None:
     catalog = _catalog(files)
-    query = _REPORT + question
     eager = catalog.with_sources(files, expected_commit=_COMMIT)
     deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
     assert eager and deferred

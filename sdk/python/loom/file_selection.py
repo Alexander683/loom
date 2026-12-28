@@ -363,11 +363,8 @@ _OPERATION = re.compile(
 )
 
 
-def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
+def _reported_operation(match: re.Match[str], names: set[str] | frozenset[str]) -> str:
     """Compare an explicit verb, excluding the actor and the name of the file."""
-    match = _OPERATION.fullmatch(action)
-    if not match or _mentions_stem(action, stem) or _REFERENCE_WORD.search(match[2]):
-        return ""
     verb = match[1].lower()
     if len(verb) > 4 and verb.endswith("ies"):
         verb = verb[:-3] + "y"
@@ -386,15 +383,18 @@ def _competing_declaration(
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
     parts = sentences(query)
+    # "List" can name the subject of an opening report. A cache question
+    # still needs to rule out a second request before using that report.
+    cache_question = len(parts) > 1 and cached_filter(parts[-1].action) is not None
     requests = [
         part.action
         for part in parts
         if part.asked
         or _QUESTION_START.match(part.action)
         or _COMMAND.match(part.action)
-        or _LOCATE.match(part.action)
+        or ((part is parts[-1] or cache_question) and _LOCATE.match(part.action))
     ]
-    if len(requests) > 1 and cached_filter(parts[-1].action):
+    if len(requests) > 1 and cache_question:
         return True
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
         return False
@@ -406,36 +406,38 @@ def _competing_declaration(
     details.discard(_root(stem))
     compound = len(details) >= 2 and details.isdisjoint(names)
     verb = ""
-    if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
+    if (
+        len(parts) == 2
+        and parts[1].action == requests[0]
+        and _mentions_stem(parts[0].text, stem)
+        and not _mentions_stem(action, stem)
+    ):
         # A filename from the report cannot establish an order between
         # actions. Require declaration evidence on both sides of the event.
         action = re.sub(
             r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
         )
+        # Shared nouns do not prove that the complete collection
+        # was cached before the filter ran.
+        if cache_question or (action != requests[0] and cached_filter(action)):
+            return True
         # The relative pronoun in "the function that" refers to the
         # requested function. Only its arguments can refer to the report.
         operation = _OPERATION.fullmatch(action)
-        evidence = " ".join(operation.groups()) if operation else action
-        steps = re.split(r"\b(?:before|after)\b", evidence, flags=re.I)
-        # Shared nouns do not prove that the complete collection
-        # was cached before the filter ran.
-        if not _mentions_stem(action, stem) and cached_filter(action):
-            return True
-        if (
-            len(steps) == 2
-            and not _mentions_stem(action, stem)
-            and not _REFERENCE_WORD.search(operation[2] if operation else action)
-            and any(
+        if not _REFERENCE_WORD.search(operation[2] if operation else action):
+            evidence = " ".join(operation.groups()) if operation else action
+            steps = re.split(r"\b(?:before|after)\b", evidence, flags=re.I)
+            if len(steps) == 2 and any(
                 names.isdisjoint(
                     _root(w) for w in re.findall("[a-z]{3,}", step.lower()) if w not in _CONNECTIVES
                 )
                 for step in steps
-            )
-        ):
-            return True
-        # A filename from the report can compete with the requested verb
-        # itself. A single shared noun is insufficient.
-        verb = _reported_operation(action, stem, names)
+            ):
+                return True
+            # A filename from the report can compete with the requested verb
+            # itself. A single shared noun is insufficient.
+            if operation:
+                verb = _reported_operation(operation, names)
     return bool(compound or verb) and any(
         (compound and len(details.intersection(name)) >= 2) or (verb and name == (verb,))
         for name in others

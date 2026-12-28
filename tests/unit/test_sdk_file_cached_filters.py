@@ -115,6 +115,8 @@ def test_the_filter_can_name_a_plural_in_the_report():
         ("for track in tracks", "for track in state.tracks"),
         ("with_tags=False", "filter=custom, with_tags=False"),
         ("with_tags=False", "list=custom, with_tags=False"),
+        ("tag_filter=()", "tag_filter=(), *list"),
+        ("tag_filter=()", "tag_filter=(), **filter"),
         ("tag_filter", "mood_filter"),
         ("tag_filter", "tag2_filter"),
         ("read_music_entries", "read_invoice_entries"),
@@ -126,8 +128,10 @@ def test_the_miss_filter_and_returns_must_use_the_same_collection(old, new):
     _check({**_FILES, _OWNER: _SOURCE.replace(old, new)})
 
 
-def test_ambiguous_sites_abstain_even_when_the_report_names_one_module():
-    files = {**_FILES, "src/other.py": _SOURCE.replace("read_music_entries", "load_music_entries")}
+@pytest.mark.parametrize("field", ["tracks", "list", "filter", "tag_filter"])
+def test_ambiguous_sites_abstain_even_when_the_report_names_one_module(field):
+    other = _SOURCE.replace("read_music_entries", "load_music_entries")
+    files = {**_FILES, "src/other.py": other.replace("state.tracks", "state." + field)}
     _check(files)
     _check(dict(reversed(files.items())))
 

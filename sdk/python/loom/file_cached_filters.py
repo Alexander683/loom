@@ -172,10 +172,9 @@ def _cache_filter(fn: ast.FunctionDef, module: Mapping[str, int]) -> str:
             return ""
     if fn.decorator_list:
         return ""
-    args = {arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    args = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)]
     if (
         option not in args
-        or value in args
         or _refill(refill) in {"", value, option}
         or not _filters(filtered, value, option)
     ):
@@ -199,12 +198,16 @@ def _cache_filter(fn: ast.FunctionDef, module: Mapping[str, int]) -> str:
                 pass
             case _:
                 return ""
-    names = _bindings(fn)
+    # The matched body binds only the collection locally. A cache field
+    # such as state.list leaves the builtin in scope.
+    args.extend(arg.arg for arg in (fn.args.vararg, fn.args.kwarg) if arg)
+    if value in args or len(set(args)) != len(args):
+        return ""
     if isinstance(filtered, ast.Call) and any(
-        names[name] or module.get(name) for name in ("filter", "list")
+        name == value or name in args or module.get(name) for name in ("filter", "list")
     ):
         return ""
-    return option if names[option] == 1 else ""
+    return option
 
 
 def sites(
