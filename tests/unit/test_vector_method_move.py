@@ -78,7 +78,9 @@ class World:
     def detail(self) -> dict[str, Any]:
         return dict(self.state().detail)
 
-    async def build_state(self, spec: Any, org: str, namespace: str, **_: Any) -> vi.IndexState:
+    async def build_state(
+        self, spec: Any, org: str, namespace: str, scope: str = "", **_: Any
+    ) -> vi.IndexState:
         assert (org, namespace) == (ORG, NS)
         return self.state()
 
