@@ -362,6 +362,8 @@ def test_a_package_attribute_can_take_precedence_over_a_submodule() -> None:
         "del helper",
         "def reset():\n    global helper\n    helper = 1",
         "def helper(): return 2",
+        "def config(default=(helper := None)): pass",
+        "class Configuration((helper := object)): pass",
     ],
 )
 def test_a_later_module_binding_can_replace_the_imported_definition(override: str) -> None:
@@ -384,3 +386,26 @@ def test_a_replacement_can_also_mask_the_exported_definition() -> None:
     assert _package_calls(files) == [(3, "pkg.impl::helper", 1.0)]
     files["pkg/impl.py"] += b"helper = None\n"
     assert _package_calls(files) == []
+
+
+@pytest.mark.parametrize(
+    ("alias", "scope", "expected"),
+    [
+        ("__fast__", "class Client:\n    def read(self)", True),
+        ("__fast", "class Client:\n    def read(self)", False),
+        ("__fast", "def run()", True),
+    ],
+)
+def test_aliases_that_do_not_undergo_name_mangling(alias: str, scope: str, expected: bool) -> None:
+    files = {
+        "pkg/__init__.py": b"def helper(): return 0\n",
+        "app/main.py": (
+            f"from pkg import helper as {alias}, helper\n"
+            f"{scope}: return {alias}()\ndef other(): return helper()\n"
+        ).encode(),
+    }
+    calls = _package_calls(files)
+    assert len(calls) == 1 + expected
+    assert all(
+        target == "pkg.__init__::helper" and confidence == 1.0 for _, target, confidence in calls
+    )

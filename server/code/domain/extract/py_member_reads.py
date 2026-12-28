@@ -231,6 +231,14 @@ def _definitions(
     )
     assigned = _global_rebindings(children)
     for node in statements:
+        # Defaults, decorators and bases run while the module is loading.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            for part in ast.iter_child_nodes(node):
+                if not isinstance(part, ast.stmt):
+                    assigned.update(
+                        n.target.id for n in ast.walk(part)
+                        if isinstance(n, ast.NamedExpr) and isinstance(n.target, ast.Name)
+                    )
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             assigned.add(node.id)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
@@ -274,6 +282,7 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
         for row in scope.get_symbols():
             if row.is_local() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
+    has_class = any(scope.get_type() == "class" for scope in children)
     imports = {
         local: binding
         for row in module.get_symbols()
@@ -281,7 +290,7 @@ def call_bindings(path: str, source: str | bytes) -> CallBindings:
         and row.is_imported()
         and not row.is_assigned()
         and local not in rebound
-        and not local.startswith("__")
+        and not (has_class and local.startswith("__") and not local.endswith("__"))
     }
     return CallBindings(imports, _definitions(statements, module, children))
 

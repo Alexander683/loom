@@ -2916,7 +2916,7 @@ class _CallResolver:
             if not target:
                 return False
             dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
-            if not dest or dest == path:
+            if not dest:
                 return False
             hits = self._py_call_pairs(target[1], dest)
         if len(hits) != 1:
