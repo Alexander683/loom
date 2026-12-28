@@ -167,6 +167,12 @@ def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
     assert waiting.left(_waiting(8, 8, 111), {}) == []
 
 
+def test_a_catch_up_waits_for_the_tables_a_starting_replica_does_not_list() -> None:
+    waiting = CatchUp()
+    assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == ["it lists no table"]
+    assert waiting.left(_waiting(8, 7, 100), {"memory": 8, "tasks": 3}) == ["tasks (not listed)"]
+
+
 def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
     assert CatchUp().left(_waiting(0, 0, 100), {}) == []
     assert CatchUp().left(_waiting(0, 0, 100), {"memory": 1}) != []

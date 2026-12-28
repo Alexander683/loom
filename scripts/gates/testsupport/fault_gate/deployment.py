@@ -73,15 +73,15 @@ _LOGS = (
     "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
-# What a wait under load reads of a replica, in this order (`CatchUp`): whether each table
-# has no Keeper session or could not read its log, whose columns then read 0, with its log's
-# position and newest entry; the replica's clock; and each queued entry other than a merge,
-# with when it was logged.
+# What `CatchUp` reads of a replica. Each table: whether its log cannot be read (its columns
+# then read 0), the next entry of the log it copies to its queue, the log's newest entry.
 _POSITIONS = (
     "SELECT table, is_readonly OR is_session_expired OR zookeeper_exception != '',"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
+# The replica's clock.
 _CLOCK = "SELECT toUnixTimestamp(now())"
+# Each queued entry other than a merge, which changes no row, and when it was logged.
 _QUEUED = (
     "SELECT table, toUnixTimestamp(create_time), type, left(last_exception, 200)"
     " FROM system.replication_queue WHERE database = 'loom' AND type != 'MERGE_PARTS'"
@@ -124,8 +124,8 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
 class CatchUp:
     """Whether a replica holds what its tables' logs held when the wait began. Under load
     some table always has an entry a moment old, so `behind` never reads empty: here each
-    table is held to its log's newest entry at the first reading that shows it, and to the
-    queue entries logged by then. Later entries are the workload's own."""
+    table is held to its log's newest entry at the first reading in which its log can be
+    read, and to the queue entries logged by then. Later entries are the workload's own."""
 
     def __init__(self) -> None:
         self._marks: dict[str, tuple[int, int]] = {}  # table -> (newest entry, clock)
@@ -134,7 +134,8 @@ class CatchUp:
         self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
     ) -> list[str]:
         """The tables still short of their mark, each with what it waits for. `passed` is the
-        other replica's log pointers, which tell an empty log from one entry (`behind`)."""
+        other replica's log pointers, which tell an empty log from one entry (`behind`) and
+        name the tables a replica that is starting does not list yet."""
         # An entry the log held at the first statement was logged by the clock, and is in the
         # queue by the last one unless it is done or the pointer is still short of it.
         positions = query(_POSITIONS)
@@ -142,7 +143,10 @@ class CatchUp:
         queued: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
         for table, *entry in query(_QUEUED):
             queued[table].append(tuple(entry))
-        out = []
+        listed = {row[0] for row in positions}
+        out = [f"{table} (not listed)" for table in sorted(passed.keys() - listed)]
+        if not listed:
+            out.append("it lists no table")
         for table, unread, pointer, newest in positions:
             if unread:
                 out.append(f"{table} (its log cannot be read)")
@@ -660,9 +664,10 @@ class ReplicatedDeployment(Deployment):
         self.compose("start", f"ch-{replica}")
 
     def catch_up(self, replica: int, timeout: float) -> None:
-        """Wait until `replica` serves and holds what its tables' logs held when it first
-        answered (`CatchUp`); GateError past `timeout` names what is left."""
-        waiting, left = CatchUp(), [""]
+        """Wait until `replica` serves and holds what its tables' logs held when they could
+        first be read (`CatchUp`); GateError past `timeout` names what is left."""
+        waiting = CatchUp()
+        left: list[str] = []
 
         def done() -> bool:
             nonlocal left
