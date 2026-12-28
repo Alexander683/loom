@@ -207,7 +207,8 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
             url,
             admin,
             "memory.set",
-            {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x"},
+            # A bot's write declares its derivation: this content is from outside Loom.
+            {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x", "labels": []},
         )
     )
     ok(
@@ -220,6 +221,7 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
                 "source_uri": f"https://docs.example.com/drill/{uuid.uuid4().hex[:8]}",
                 "title": "Release notes",
                 "content": "The release drains each replica before its restart.",
+                "labels": [],
             },
         )
     )
