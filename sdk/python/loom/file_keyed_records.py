@@ -79,9 +79,7 @@ def request(query: str, pair: LocationPair) -> Request | None:
         or not simple_report(pair.report)
         or _ordered_anchors(pair.report)
         or _EXCLUSION.search(pair.report)
-        or re.search(
-            r"\b(?:non|outside|inside|excluding|excepting|apart|beyond|unlike)\b", pair.report, re.I
-        )
+        or re.search(r"\b(?:non|outside|inside|excepting|apart|beyond|unlike)\b", pair.report, re.I)
     ):
         return None
     owner, item, missing = right.groups()
@@ -111,9 +109,14 @@ def _stripped(expr: ast.expr, padding: str) -> str:
     return _name(expr)
 
 
+class _Split(NamedTuple):
+    names: tuple[str, str]
+    exhausted: tuple[str, ...]
+
+
 def _parts(
     step: ast.stmt, source: str, *, optional: bool, exhausted: tuple[str, ...]
-) -> tuple[str, str] | None:
+) -> _Split | None:
     """Check the two outputs and any fallback for a malformed item."""
     failure: ast.stmt | None = None
     match step:
@@ -129,17 +132,17 @@ def _parts(
                 return None
             match limit:
                 case []:
-                    pass
+                    exhausted = (*exhausted, sep)
                 case [ast.Constant(int(n))] if type(n) is int and n == 1:
                     pass
                 case _:
                     return None
             if failure is None or not optional and isinstance(failure, ast.Break):
-                return a, b
+                return _Split((a, b), exhausted)
             match failure:
                 case ast.Assign([ast.Tuple([x, y])], ast.Tuple([raw, ast.Constant("")])):
                     if optional and (_name(x), _name(y), _name(raw)) == (a, b, source):
-                        return a, b
+                        return _Split((a, b), exhausted)
     return None
 
 
@@ -192,7 +195,9 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
                 )
             ):
                 return None
-            if re.escape(pattern) == pattern:
+            # Only plain separators are known to disappear. Never run a
+            # pattern supplied by the repository.
+            if set(r".^$*+?{}[]\|()").isdisjoint(pattern):
                 exhausted = (pattern,)
         case ast.Call(ast.Attribute(ast.Name(src), "split"), [ast.Constant(str(sep))], []) if (
             src == arg and sep
@@ -202,7 +207,7 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
             return None
     if not (parts := _parts(split, part, optional=True, exhausted=exhausted)):
         return None
-    field, rest = parts
+    field, rest = parts.names
     match build, extras, append:
         case (
             ast.Assign([ast.Name(item)], ast.Dict([ast.Constant(str(key))], [head])),
@@ -219,13 +224,16 @@ def fields(fn: ast.FunctionDef, tree: ast.Module) -> tuple[str, str] | None:
             if (
                 _stripped(head, padding) == field
                 and delimiter
-                and not any(mark in delimiter for mark in exhausted)
                 and writes[item] == 1
                 and tail == rest
                 and dest == obj == item
                 and out == items
-                and _parts(pair, entry, optional=False, exhausted=(*exhausted, delimiter))
-                == (_stripped(k, padding), _stripped(data, padding))
+                and (
+                    inner := _parts(
+                        pair, entry, optional=False, exhausted=(*parts.exhausted, delimiter)
+                    )
+                )
+                and inner.names == (_stripped(k, padding), _stripped(data, padding))
             ):
                 return key, rest.removesuffix("s")
     return None

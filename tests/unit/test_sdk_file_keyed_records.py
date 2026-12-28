@@ -123,6 +123,7 @@ def test_other_scopes_fields_and_requests_cannot_be_ignored(old, new):
         ("import re", "import re\nValueError = Other"),
         ("item.split(';', 1)", "other.split(';', 1)"),
         ("item.split(';', 1)", "item.split(';', True)"),
+        ("item.split(';', 1)", "item.split('=')"),
         ("sku, attrs = item,", "sku, attrs = other,"),
         ("sku.strip", "item.strip"),
         ("'sku':", "'other':"),
@@ -192,3 +193,22 @@ def test_two_matching_callers_leave_the_file_pair_open():
 )
 def test_shadowed_imports_and_global_rebinding_rule_out_the_call(path, text):
     _check(_SOURCE | {path: _SOURCE.get(path, "") + text}, _QUERY, (), links=_CALL)
+
+
+@pytest.mark.parametrize("delimiter", ["-", "#", " ", "&"])
+def test_a_literal_separator_is_gone_after_splitting_every_record(delimiter):
+    sources = {
+        p: t.replace("re.split(',', data)", f"re.split('{delimiter}', data)").replace(
+            "item.split(';', 1)", f"item.split('{delimiter}', 1)"
+        )
+        for p, t in _SOURCE.items()
+    }
+    _check(sources, _QUERY, (), links=_CALL)
+
+
+@pytest.mark.parametrize("separator", ["'=', 1", "';'"])
+def test_the_first_split_may_leave_one_valid_attribute(separator):
+    sources = {
+        p: t.replace("item.split(';', 1)", f"item.split({separator})") for p, t in _SOURCE.items()
+    }
+    _check(sources, _QUERY, _FILES, links=_CALL)
