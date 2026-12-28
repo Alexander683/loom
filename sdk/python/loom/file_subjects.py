@@ -28,6 +28,9 @@ _COLLECTIONS = frozenset({"dict", "list", "tuple", "str", "set"})
 _GRAMMAR = frozenset(
     "a an the and for from in at on of with its own those these one both into".split()
 )
+_GUARD_SYNTAX = _GRAMMAR.union(
+    "intact together under when while before after by collecting combining".split()
+)
 _OTHER = re.compile(
     r"\b(?:not|never|cannot|no|neither|nor|unless|or|only|also|but|then|instead|without|"
     r"where|which|what|who|why|how|show|find|locate|caller|callee|plus|alongside|"
@@ -79,7 +82,10 @@ def _guarded(name: str, base: str, verb: str, rest: str, terms: _Terms) -> _Acti
         value, operand = _TYPES.get(keep[1], keep[1]), keep[2]
         if value not in _COLLECTIONS:
             return None
-    if _OTHER.search(f"{base} {value} {operand}"):
+    # An optional article or modifier can otherwise fill a missing operand.
+    if _OTHER.search(f"{base} {value} {operand}") or any(
+        _GUARD_SYNTAX.issuperset(part.split()) for part in (value, operand)
+    ):
         return None
     guard = _Guard(action, _operand(value), _operand(operand))
     words = frozenset(terms(value + " " + operand)).difference(terms(name + " " + base))

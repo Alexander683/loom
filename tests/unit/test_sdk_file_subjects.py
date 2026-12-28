@@ -1133,3 +1133,36 @@ def test_the_same_verb_can_name_an_ordinary_call(verb: str) -> None:
     second = _BOTH.split(" and where ")[1]
     question = f"Where does Courier {verb} the transfer payload and where {second}"
     assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+@pytest.mark.parametrize("word", ["intact", "together", "collecting", "combining", "when", "the"])
+def test_a_modifier_cannot_replace_the_missing_collection_name(word: str) -> None:
+    question = _BOTH.replace("receipts intact", word)
+    for first in (_COLLECT, _COLLECT.replace("receipts", word)):
+        catalog = _catalog(_listing(first, _WRAP))
+        files = _files(first, _WRAP)
+        read = Mock(return_value=files)
+        for local in (
+            catalog.defer_sources(read, expected_commit=_COMMIT),
+            catalog.with_sources(files, expected_commit=_COMMIT),
+        ):
+            assert local and not local.shortlist(question, expected_commit=_COMMIT)
+        read.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["a", "the", "under", "together", "entry"])
+def test_a_missing_key_or_one_word_root_leaves_the_checkout_unread(key: str) -> None:
+    second = _WRAP.replace("batch_number", key)
+    read = Mock(return_value=_files(_COLLECT, second))
+    local = _catalog(_listing(_COLLECT, second)).defer_sources(read, expected_commit=_COMMIT)
+    question = _BOTH.replace("a batch number", key)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+def test_a_compound_field_can_include_a_preposition() -> None:
+    second = _WRAP.replace("batch_number", "recorded_at")
+    files = _files(_COLLECT, second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(files, expected_commit=_COMMIT)
+    question = _BOTH.replace("a batch number", "recorded at")
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)

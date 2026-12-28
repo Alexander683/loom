@@ -355,6 +355,10 @@ Other uses of the list rule out this match. A method on `Ledger` must
 return the entries either directly or under that key. Use one word
 for the list name. Each of the key and value names can have one or
 two words. Write a space for an underscore and keep the exact spelling.
+Each action needs two distinct word stems after the client sets aside
+the class and base names. For example, `entries` and `entry` count as
+one stem. In `batch entries` and `batch entry`, `batch` adds a second
+stem and the exact names distinguish the key from the value.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does
