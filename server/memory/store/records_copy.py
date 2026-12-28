@@ -294,10 +294,12 @@ async def heads_page(
     """The next `limit` heads past `after` (org, namespace, record id) in that order, which
     the unique key `records_id` reads in, of `org` alone when it is given (a range of the
     key that ends at the org's last head): each with its org, namespace, record id, schema
-    name and key."""
+    name and key, and whether it stores no published label (`unlabelled`), as a build
+    before that column left it."""
     of_org = "" if org is None else "AND org = $5 "
     rows = await pg.fetch(
-        "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key "
+        "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key, "
+        f"{_PUBLISHED} IS NULL AS unlabelled "
         f"FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) {of_org}"
         "ORDER BY org, namespace, record_id LIMIT $4",
         *after,
@@ -327,9 +329,8 @@ async def heads_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, ...], pg_records.Prior]:
     """The heads of the (schema_name, memory_key) pairs, with their field rows, their
-    writers' labels (`pg_records._WRITER_LABEL`) and the labels they store as published,
-    which their closes carry (`pg_records._close_label`), None for a head that stores none,
-    whose close takes its writer's, by `pg_records.head_key`; read in `conn` when given."""
+    writers' labels (`pg_records._WRITER_LABEL`) and the labels their closes carry
+    (`pg_records._close_label`), by `pg_records.head_key`; read in `conn` when given."""
     fetch = pg.fetch if conn is None else conn.fetch
     rows = await fetch(
         f"SELECT {_SELECT_HEAD}, {_PUBLISHED}, w.* FROM loom.records r {_WRITER_LABEL} "
@@ -354,10 +355,7 @@ async def heads_of_keys(
             fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
     return {
         pg_records.head_key(r): pg_records.Prior(
-            _record(r),
-            fields.get(r["record_id"], []),
-            _writer_label(r),
-            None if r[_PUBLISHED] is None else _close_label(r),
+            _record(r), fields.get(r["record_id"], []), _writer_label(r), _close_label(r)
         )
         for r in rows
     }
@@ -375,18 +373,18 @@ _STORE_PUBLISHED = (
 
 async def store_published(
     org: str, namespace: str, heads: Sequence[tuple[pg_records.Prior, Mapping[str, Any]]]
-) -> None:
+) -> int:
     """The relabel's store of the label of one namespace's heads that store none, each
     with the projection's active row of it at its version: in one transaction under the
     keys' record locks, one statement stores on each head that row's label columns, which
     its version was published with, while the head is still that version and stores none,
     as the first boot's copy stores those of the row it copies. Nothing is sent: the
-    projection carries that label already."""
+    projection carries that label already. Returns the heads stored on."""
     if not heads:
-        return
+        return 0
     async with pg.transaction() as conn:
         await pg_records.lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads])
-        await conn.execute(
+        status = await conn.execute(
             _STORE_PUBLISHED,
             org,
             namespace,
@@ -394,6 +392,7 @@ async def store_published(
             [p.record["version"] for p, _ in heads],
             [_label_value(row) for _, row in heads],
         )
+    return int(status.rsplit(" ", 1)[-1])
 
 
 async def republish(

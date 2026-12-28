@@ -227,18 +227,18 @@ def relabelled(
 
 
 def unlabelled(
-    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
+    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]], bare: set[str]
 ) -> list[tuple[pg_records.Prior, dict[str, Any]]]:
-    """The heads that store no published label (`Prior.published` None), which a build
-    before that column wrote, each with the projection's active row of it at its version
-    when that row carries its writer's row's label columns, the ones that version was
-    published with (`records_copy.store_published`). A head `relabelled` names is left out,
-    since its send stores the label it sends, and one the projection holds at another
+    """The heads of `bare`, the record ids of those that store no published label, which a
+    build before that column wrote, each with the projection's active row of it at its
+    version when that row carries its writer's row's label columns, the ones that version
+    was published with (`records_copy.store_published`). A head `relabelled` names is left
+    out, since its send stores the label it sends, and one the projection holds at another
     version too: no row shows the label its own version was published with."""
     return [
         (head, row)
         for head, row in _shown_at_version(heads, active)
-        if head.published is None and not _label_drifted(row, head)
+        if head.record["record_id"] in bare and not _label_drifted(row, head)
     ]
 
 
@@ -292,8 +292,8 @@ class RelabelCursor(NamedTuple):
 class RelabelPage(NamedTuple):
     """What one page of the relabel did: the heads it read, those it sent again and those
     it skipped; the cursor to go on from, None once no head was left past the one it
-    started at; whether a shut cell gate held it at that cursor before the page's end; and
-    the orgs whose heads it skipped, sorted."""
+    started at; whether a shut cell gate held it at that cursor before the page's end; the
+    orgs whose heads it skipped, sorted; and the heads it stored a published label on."""
 
     read: int
     sent: int
@@ -301,6 +301,7 @@ class RelabelPage(NamedTuple):
     last: list[str] | None
     held: bool = False
     left_out: tuple[str, ...] = ()
+    stored: int = 0
 
 
 async def relabel_page(
@@ -326,38 +327,42 @@ async def relabel_page(
     if not rows:
         return RelabelPage(0, 0, 0, None)
     waiting = await jobs.open_before(pg_records.KIND, since, {r["org"] for r in rows})
-    last, read, sent, skipped = list(after), 0, 0, 0
+    last, read, sent, skipped, stored = list(after), 0, 0, 0, 0
     left_out: set[str] = set()
     for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
         part = list(group)
         if org not in waiting and org_registry.takes_work(org, refused):
-            sent += await _relabel(org, namespace, part, ch=ch)
+            raised, labelled = await _relabel(org, namespace, part, ch=ch)
+            sent, stored = sent + raised, stored + labelled
         elif org not in waiting and org_registry.gate_shut():
-            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)))
+            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)), stored)
         else:
             skipped += len(part)
             left_out.add(org)
         read += len(part)
         last = [org, namespace, part[-1]["record_id"]]
-    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)))
+    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)), stored)
 
 
-async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
+async def _relabel(
+    org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any
+) -> tuple[int, int]:
     """Send again each head of `part`, one namespace's heads of a page, that `relabelled`
-    names, and store the published label of each `unlabelled` names; the heads sent. The
-    heads of their keys outside the page (another writer's, for a schema of
-    `pg_records.PER_WRITER`) are left to their own page."""
+    names, and store the published label of each `unlabelled` names; the heads sent and
+    those stored on. The heads of their keys outside the page (another writer's, for a
+    schema of `pg_records.PER_WRITER`) are left to their own page."""
     keys = sorted({(r["schema_name"], r["memory_key"]) for r in part})
     ids = {r["record_id"] for r in part}
+    bare = {r["record_id"] for r in part if r["unlabelled"]}
     found = await records_copy.heads_of_keys(org, namespace, keys)
     heads = {k: h for k, h in found.items() if h.record["record_id"] in ids}
     active = await records_copy.active_of_keys(org, namespace, keys, ch=ch)
-    await records_copy.store_published(org, namespace, unlabelled(heads, active))
+    stored = await records_copy.store_published(org, namespace, unlabelled(heads, active, bare))
     due = relabelled(heads, active)
     if not due:
-        return 0
+        return 0, stored
     sent, _ = await records_copy.republish(org, namespace, (), (), due)
-    return sent
+    return sent, stored
 
 
 async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> RelabelCursor | None:
@@ -404,8 +409,6 @@ async def relabel_after_restore(after: datetime, *, apply: bool) -> bool:
 
 def _label_drifted(row: dict[str, Any], head: pg_records.Prior) -> bool:
     """Whether the projection's active row of `head` carries other label columns than its
-    writer's row (`Prior.label`) or than its close would (`Prior.published`, its writer's
-    row's for a head that stores none)."""
+    writer's row (`Prior.label`) or than its close would (`Prior.published`)."""
     shown = label_scope.carried(row)
-    closes = head.label if head.published is None else head.published
-    return any(shown != label_scope.carried(held or {}) for held in (head.label, closes))
+    return any(shown != label_scope.carried(held or {}) for held in (head.label, head.published))

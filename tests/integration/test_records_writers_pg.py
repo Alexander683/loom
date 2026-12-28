@@ -1002,7 +1002,7 @@ async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_la
     assert rest == records_boot.RelabelPage(0, 0, 0, None)
     await pg.execute("UPDATE loom.records SET published_label = NULL WHERE org = $1", org)
     again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
-    assert (again.read, again.sent) == (2, 0)
+    assert (again.read, again.sent, again.stored) == (2, 0, 2)
     stored = await pg.fetch(
         "SELECT record_id::text AS rid, published_label FROM loom.records WHERE org = $1", org
     )
