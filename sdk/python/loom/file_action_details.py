@@ -81,8 +81,15 @@ def _observation(text: str) -> bool:
     # A leading participle can describe a plural subject. Keep any
     # request for a definition or caller elsewhere in the sentence.
     text = re.sub(r"^(Two|Several|Multiple) included (?=[a-z]+s give me )", r"\1 ", text)
+    if not re.search(
+        r"\b(?:gives? me|shows? up|appears?|contains?|produces?|yields?|"
+        r"disappears?|duplicates?|fails?|becomes?|remains?|includes?)\b",
+        text,
+    ):
+        return False
     if class_request(text) or re.search(
-        r"\b(?:requests?|callers?|callees?|references?|targets?|both|also|desire|"
+        r"\b(?:questions?|answers?|requests?|callers?|callees?|references?|"
+        r"targets?|both|also|too|desire|covers?|wants?|wish|interest|seeking|"
         r"branches|commits|revisions|versions|checkouts|forks|refs|tags|heads|"
         r"files?|directories|folders?|packages?|paths?|modules?|repos?|repositories)\b",
         text,
@@ -159,8 +166,11 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
         ):
             return None
         name = frozenset(terms(role.name))
+        # A position can qualify an object. It cannot stand in for one.
+        if not all(tuple(terms(part)) for part in hit[2].split()):
+            return None
         operands = frozenset(terms(hit[2] + " " + (hit[3] or "")))
-        if not name or not operands or operands & name:
+        if not name or operands & name:
             return None
         details.append(Detail(owner.qualified, name, operands, frozenset(terms(hit[1]))))
         paths.append(owner.path)

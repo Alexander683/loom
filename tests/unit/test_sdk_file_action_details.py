@@ -129,6 +129,8 @@ def test_an_excluded_target_or_scope_is_not_part_of_the_data(query: str) -> None
         _BOTH.replace("Two categories", "Multiple commits"),
         _BOTH.replace("Two categories", "Several revisions"),
         _BOTH.replace("Two categories", "Several modules"),
+        "My question covers the price validator too." + _ASK.split(".", 1)[1],
+        "A price appears and the request covers the validator." + _ASK.split(".", 1)[1],
         "The targets are the price validator and the parser." + _ASK.split(".", 1)[1],
         "The price callers are relevant." + _ASK.split(".", 1)[1],
         "The price callees are relevant." + _ASK.split(".", 1)[1],
@@ -161,3 +163,15 @@ def test_the_action_can_be_the_direct_method_name() -> None:
     local = c.with_sources(files, expected_commit=_COMMIT)
     assert local
     assert local.shortlist(_BOTH, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize("operand", ["it", "x", "this"])
+def test_the_position_does_not_supply_a_missing_object(operand: str) -> None:
+    files = {**_SOURCES, _PAIR[1]: _SECOND.replace("record", "store").replace("price", "tax")}
+    c = _catalog(_listing(files))
+    read = Mock(return_value=files)
+    local = c.defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    query = _ASK.replace("store the price", f"store {operand}")
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    read.assert_not_called()
