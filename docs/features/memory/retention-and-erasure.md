@@ -1209,7 +1209,7 @@ backends. `LOOM_EXTERNAL_ERASURE_TIMEOUT_S` bounds each call. Setup:
 ### The residue census
 
 The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, in every
-table the read paths touch. Any row left fails the saga; the terminal row carries
+table the read paths touch. Any row it counts fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
 if its checkpoint says it finished, and always counts again; a resumed user erasure also
@@ -1224,7 +1224,8 @@ A session or a user erasure also leaves the row of a later document read. A name
 erasure counts every document-read row, so a document read while the erasure runs can fail
 that run; the next run deletes the row. The latency readings of a namespace
 (`loom.events`), which a slow read of an erased name adds to, are counted up to the same
-second; they hold the names of the namespace and the op, no content.
+second; they name the namespace, the op, the agent, the client and the request, and hold no
+content.
 
 ### The receipt
 

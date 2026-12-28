@@ -2640,9 +2640,9 @@ _BESIDE_OTHER_ROWS = frozenset(
 # `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
 # it would take the name from the writer who searched it first.
 _NOT_INHERITED = frozenset({"loom.run_reads"})
-# Census tables whose own predicate is the plain namespace with a bound in time, which no
-# namespace lookup takes.
-_BOUNDED_BY_TIME = frozenset({"loom.events", "loom.run_reads"})
+# Census tables a namespace lookup reads although their namespace predicate is their own:
+# it only adds a bound in time to the `namespace` column.
+_BOUNDED_BY_TIME = frozenset({"loom.events"})
 
 
 def namespace_tables() -> list[str]:

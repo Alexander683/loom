@@ -621,7 +621,7 @@ RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = '{ITEM}' OR {_READ_BY_THEN}))"
 RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
 # What a census counts of a namespace's latency readings (`loom.events`): those of the
 # requests answered up to that second. A slow read of an erased namespace records one more,
-# which names the namespace and the op and holds no content.
+# which names the namespace, the op, the agent, the client and the request, no content.
 EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
