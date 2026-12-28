@@ -30,6 +30,7 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
 from loom.file_reported_owner import request as reported_owner
+from loom.file_scoped_pairs import restricted_location
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -84,18 +85,17 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         or _OTHER_OWNER.search(question.text)
         or class_request(lead.text)
         or re.search(
-            r"\b(?:also|another|too|together|both|each|plus|alongside|as well as|"
-            r"in addition|including|besides|with the|along with|followed by|as well|"
+            r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
+            r"in addition|including|besides|with|followed by|"
             r"additionally|previous|instead|excluding|except|neither|nor|references?|"
             r"callers?|callees?|targets?|outputs?|results?|sources?|definitions?|"
-            r"modules?|locations?|methods?|paths to|path (?:of|to)|implementations?)\b",
+            r"path (?:of|to)|methods|implementations?)\b",
             lead.text + " " + question.text,
             re.I,
         )
         or re.search(
-            r"\b(?:files?|"
-            r"classes|optional|"
-            r"asked|ask|answer|question|request)\b",
+            r"\b(?:files?|classes|method|modules?|locations?|optional|asked|ask|"
+            r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
             lead.text,
             re.I,
         )
@@ -111,14 +111,19 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         return False
     contrast = report.split(" but ")
     if len(contrast) == 2:
-        if not all(
-            re.match(
-                r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) [a-zA-Z]+(?: [a-zA-Z]+)? "
-                r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
-                r"receives?|contains?|produces?|raises?|is|are|was|were) ",
-                clause,
+        subject = r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) [a-zA-Z]+(?: [a-zA-Z]+)? "
+        observed = (
+            r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
+            r"receives?|contains?|produces?|raises?) "
+        )
+        if not re.match(subject + observed, contrast[0]):
+            return False
+        if not (
+            re.match(subject + observed, contrast[1])
+            or re.fullmatch(
+                subject + r"(?:is|are|was|were) [a-z]+(?: in (?:my|our|the) [A-Za-z]+ test)?",
+                contrast[1],
             )
-            for clause in contrast
         ):
             return False
     elif len(contrast) != 1 or not re.search(
@@ -139,9 +144,9 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         if not match:
             return False
         action = match[1]
-    return not re.search(
-        r"\b(?:and|or|but|then|too|not|never|no|"
-        r"where|which|what|how|why|who|else|other|files?|paths?|class(?:es)?)\b",
+    return not restricted_location(action) and not re.search(
+        r"\b(?:and|or|but|then|not|never|no|"
+        r"where|which|what|how|why|who|else|method|class(?:es)?)\b",
         action,
         re.I,
     )

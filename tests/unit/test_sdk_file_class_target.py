@@ -296,6 +296,7 @@ _CONTRAST = "My TicketLog shows two entries, but the screen displays one. "
     "query",
     [
         _CONTRAST + _ACTION,
+        _CONTRAST + "Which method in AccountData loads the balance?",
         "My client sends the update over HTTP, but the balance is stale in my TicketLog test. "
         "Can you point me to the part of AccountData that loads the balance?",
         "Two entries in a collection of TicketLog events differ only in price. "
@@ -322,6 +323,8 @@ def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> 
     [
         "My request is for the TicketLog file, but the UI is optional. ",
         "My primary target is TicketLog, but the UI is optional. ",
+        "My task is locating TicketLog, but the UI is out of scope. ",
+        "The UI shows one entry, but my goal is locating TicketLog. ",
         "The TicketLog reports are needed. ",
         "The TicketLog reports are to be provided. ",
         "The TicketLog reports are required as well. ",
@@ -346,6 +349,10 @@ def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
         "Which file contains the AccountData balance check together with the log writer?",
         "Where does AccountData load the balance as well as the printer?",
         "Where does AccountData load the balance from the first class?",
+        "Where does AccountData load the balance in the billing folder?",
+        "Where does AccountData load the balance on the billing branch?",
+        "Can you show me the part of AccountData that loads the balance "
+        "side by side with that logger?",
         "Can you show me the part of AccountData that loads the balance together with the first "
         "class?",
         "Which file contains the AccountData method and the previous class?",
