@@ -1561,9 +1561,10 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     # A mirror's set read ranks only the reader's sets, and is sent only while they cover
     # at most the fallback share of each mirror: `_ranged` alone builds the read that
     # sends it, and the source search alone calls it.
-    assert "WHERE {' AND '.join(terms)}" in _function_source(
-        "server/knowledge/store/vector_copy.py", "set_candidates"
-    )
+    sent = _function_source("server/knowledge/store/vector_copy.py", "set_candidates")
+    assert "WHERE {' AND '.join(terms)}" in sent
+    # At the documents multiplier, as knowledge_copy's probe reads.
+    assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
     assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
     searched = "server/knowledge/app/source_search.py"
     ranged = _function_source(searched, "_ranged")
@@ -1572,6 +1573,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     assert [f.split(":")[0] for f in callers] == [searched]
     assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
     assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
+    assert "copy_repo.set_candidates(" in _function_source(searched, "rows")
     # The tie group statement ranks what each of its callers' cut binds.
     groups = {
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
