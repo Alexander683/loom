@@ -1545,7 +1545,7 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
             ):
                 names.add(bare)
                 if bare in renamed:
-                    fn = child.child_by_field_name("function")
+                    fn = _unwrapped_callee(child.child_by_field_name("function"))
                     if fn is not None and fn.type == "identifier":
                         aliases[bare] = renamed[bare]
     if aliases:

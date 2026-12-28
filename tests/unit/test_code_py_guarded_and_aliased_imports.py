@@ -131,3 +131,34 @@ def test_do_not_expand_unused_or_shadowed_aliases(statement: str) -> None:
     )
     assert pf
     assert "unpack" not in collect_call_names(pf)
+
+
+def test_redundant_parentheses_preserve_a_renamed_call() -> None:
+    pf = parse_file(
+        "pkg/mod.py", b"from .codec import unpack as convert\ndef read(): return (convert)()\n"
+    )
+    assert pf
+    assert {"convert", "unpack"} <= collect_call_names(pf)
+
+
+@pytest.mark.parametrize("shadow", ["def run(slow):", "def run():\n    slow = lambda: 2"])
+def test_a_declared_name_does_not_authorize_a_shadowed_alias(shadow: str) -> None:
+    source = (
+        "from pkg.impl import helper as fast\n"
+        "from pkg.other import helper as slow\n"
+        f"{shadow}\n    fast()\n    slow()\n"
+    )
+    pf = parse_file("app/main.py", source.encode())
+    assert pf
+    names = collect_call_names(pf)
+    assert {"fast", "slow"} <= names
+    assert "helper" not in names
+
+
+def test_two_safe_aliases_can_share_the_declaration_name() -> None:
+    pf = parse_file(
+        "app/main.py",
+        b"from pkg.impl import helper as fast\nfrom pkg.other import helper as slow\ndef run():\n    fast()\n    slow()\n",
+    )
+    assert pf
+    assert {"fast", "slow", "helper"} <= collect_call_names(pf)

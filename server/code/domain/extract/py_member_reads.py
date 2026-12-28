@@ -238,8 +238,8 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
         for row in scope.get_symbols():
             if row.is_local() or row.is_imported() or row.is_assigned():
                 rebound.add(row.get_name())
-    return {
-        aliases[local][1]
+    safe = {
+        local
         for row in module.get_symbols()
         if (local := row.get_name()) in aliases
         and row.is_imported()
@@ -248,6 +248,9 @@ def imported_callees(pf: ParsedFile, aliases: dict[str, tuple[str, str]]) -> set
         and bindings.get(local) == aliases[local]
         and not local.startswith("__")
     }
+    # Looking up one declared name supplies candidates to every alias of it.
+    blocked = {member for local, (_, member) in aliases.items() if local not in safe}
+    return {aliases[local][1] for local in safe} - blocked
 
 
 def _simple_type(text: str) -> str:
