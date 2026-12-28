@@ -1617,8 +1617,8 @@ async def _leave_held_back(journal: JournalRun) -> int:
     written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`),
     then a row that waits written from the entry of each user or namespace erasure held
     back that the ledger holds no row of (`erasure_replay.leave_waiting`), one entry a
-    call, so an entry that raises is printed with its erasure id and the others get
-    their rows.
+    call, so an entry that raises is printed with its erasure id and the others get their
+    rows.
     Nothing is written to Postgres: the erasure is still owed. While it waits, the policy
     read of the memory write path refuses the intake it may reach where it lists a ledger
     row of the erasure with no terminal state, its ClickHouse row with no Postgres
