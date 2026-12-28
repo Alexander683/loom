@@ -3040,7 +3040,31 @@ A source's `access`:
   mode for a `shared` source of a store whose permissions the sync does not read
   (`notion`, `recording`), and the default for `shared` `gdrive` and `linear` sources.
 - `mirrored`: a document is shown only to a reader the store says may read it. Required
-  for every `crawl` and every `connected` source.
+  for every `crawl` and every `connected` source. A `shared` source takes it from the
+  options that read a private container's members, or at add from `access: "mirrored"`,
+  which only a kind whose conformance run proves it keeps each item's permission list
+  (`document_permissions`, so `gdrive`) accepts: `mirror_capable` in
+  `server/knowledge/domain/sources.py`. Another kind answers 422 `BAD_CONFIG`,
+  `reason: capability_missing`. The tracker's per-item path stays its `private_teams`
+  option. An add whose options read a private container's members, or whose recording
+  audience is `participants`, takes `access: "mirrored"` as it takes no `access`, and
+  refuses `access: "namespace"` (`reason: access`). Drive gives a file's permission list
+  only to an account that may share the file, so a `gdrive` add with
+  `access: "mirrored"` asks for the list of the newest file its probe lists and refuses
+  the add (`reason: permissions_unread`) when the store refuses it: each copy would be
+  read by nobody.
+
+The choice is made once, at add. `knowledge.source.update` takes no `access` and names
+one sent in `ignored_args`, since a switch would leave copies read under the other rule;
+a source changes it by a removal with its documents and a new add, under another name
+for a mirrored source, which keeps its name once removed. A `shared` `gdrive` source read
+per item answers `check`, `rotate`, `sync_now` and an update of its items, file kinds,
+kind options or config with 422 `SOURCE_NOT_SERVED` naming that removal: its turns keep
+their own sync state under the mirror, which those ops do not read. A `shared` add with
+`access: "mirrored"` answers 503 `OVERLOADED`, `reason: rollout_incomplete`, until every
+live process runs a build that reads a list's [origin](#the-permission-list) (its dry
+run is answered), and is refused with `mirrored_sources_off` while mirrored sources are
+off or sign-in is not required.
 
 `knowledge.source.list`, `inspect` and `add` state who reads a source's copies in
 `access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)).
@@ -4114,6 +4138,37 @@ every team the project belongs to, a member of unknown state admitting nobody; f
 connected `notion` source, the owner alone, so only the owner sees a page. The list
 lives and dies with its document: a retirement's tombstone carries no list, and no read
 op returns the column.
+
+A list may name its `origin`: the upstream object whose list the item carries when it is
+not the item's own. A `linear` issue's list is its team's members, so it names the team
+(`linear://<organization>/team/<id>`); a Drive file's list is its own and names none. The
+origin admits nobody and is never compared when a list is checked; it tells a reader of
+the list where to look upstream. A build before the field reads a list with an unknown
+key as `unread`, so a turn writes an origin only once every live process runs a build
+that reads it (`LIST_ORIGIN_MIGRATION`).
+
+### Embedded parts
+
+An item may embed a part whose readers are not the item's own, as a Drive file's comments
+are: Drive shows them to its commenters and editors, never to a viewer. A mirrored copy of
+a `shared` source that takes `include_comments` keeps a part inline only when its readers
+are the file's readers (`inline` in `server/knowledge/domain/parts.py`). Any other
+part is cut from the text and stands as one placeholder line
+(`[An embedded part with its own access is not shown here.]`), so no reader the file's
+list admits reads a comment they could not open upstream. A cut part is left out and
+counted in the sync status's `parts_left_out`; no part is stored as an item of its own.
+A section that is cut whole is read only to its first comment, which says whether there
+is one to count.
+
+A copy that keeps its comments names them in its metadata (`source_parts_inline`), and
+the list refresh reads that mark with the list of the commit it rewrites: under the
+Postgres authority the copy's newest commit, one ClickHouse has not published yet
+included. When a listing finds some reader of such a file who may not read its comments
+(a person added as a viewer, or a commenter made a viewer, which leaves the file's own
+list as it was), the copy takes only the entries both lists hold and is fetched again,
+and that write places the comments for the new lists. The fetch comes in the same turn
+unless the turn's pass bound is spent; a copy the bound leaves unfetched stays narrowed,
+and a later turn's refresh marks it again.
 
 ### Org identity evidence
 

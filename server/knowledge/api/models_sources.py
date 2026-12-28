@@ -2170,6 +2170,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    parts_left_out: int = Field(
+        default=0,
+        description="A mirrored source: the embedded parts with their own access the last "
+        "sync pass's writes left out of their items' copies, each in place of a line that "
+        "names no content: a Drive file's comments (`kind_options.include_comments`) where "
+        "some readers of the file cannot open them. 0 otherwise.",
+    )
     skipped_blocks: dict[str, int] = Field(
         default_factory=dict,
         description="notion only: the blocks the pages the last sync pass wrote left out, "
@@ -3643,6 +3650,15 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
+    access: Literal["namespace", "mirrored"] | None = Field(
+        None,
+        description="Who reads the copies, fixed at add: `namespace`, every reader of the "
+        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
+        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
+        "for members (private channels or teams with member access, a participants "
+        "audience), which refuse `namespace`.",
+    )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
     # but not the selectors.
@@ -3653,7 +3669,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; github: a GitHub App's "
+        "with the folders shared to the account read-only, or as Editor for `access: "
+        "mirrored`, which reads who each file is shared with; github: a GitHub App's "
         "{app_id, installation_id, private_key}, its installation reading issues and "
         "metadata and nothing more; linear: a read-only API key of an account that sees "
         "the projects, or an app's {client_id, client_secret}, whose token Loom mints with "
@@ -3681,9 +3698,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     repo: RepoReference = Field(
         "",
         max_length=256,
-        description="Shared credential only: the repository the source's documents describe "
-        "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
-        "with it, so the names it writes as code become anchors there. Default none.",
+        description="A shared source read by the namespace only, never a mirrored one: the "
+        "repository the source's documents describe (a repository id, `owner/name` or a "
+        "remote URL you read); each document is tagged with it, so the names it writes as "
+        "code become anchors there. Default none.",
     )
     kind_options: KnowledgeSourceKindOptions | None = Field(
         default=None,
