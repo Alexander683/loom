@@ -190,10 +190,15 @@ def _result(step: ast.stmt, dest: str, field: str, target: str, arg: str) -> boo
 
 def _key(text: str, terms: _Terms) -> tuple[bytes, ...]:
     # A dropped word, digit or punctuation mark can change a lookup key.
-    if not re.fullmatch(r"[a-zA-Z]+(?:[ _-][a-zA-Z]+){1,3}", text):
+    parts = re.split("[ _-]", text)
+    if not 2 <= len(parts) <= 4 or any(
+        not re.fullmatch(r"[A-Z]?[a-z]+|[A-Z]+", part) for part in parts
+    ):
         return ()
+    # A camel-case split in one part must not compensate for a missing
+    # term elsewhere in the key.
     words = tuple(terms(text))
-    return words if len(words) == len(re.split("[ _-]", text)) else ()
+    return words if len(words) == len(parts) else ()
 
 
 def _inputs(check: Constructor, arg: str, terms: _Terms) -> frozenset[tuple[bytes, ...]]:
