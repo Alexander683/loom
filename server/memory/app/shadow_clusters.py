@@ -814,17 +814,19 @@ async def _fail(t: _Turn, reason: str) -> str:
 
 
 def _drop_reference(t: _Turn) -> None:
-    """Drop the recall reference, which holds keys of the shadow's memories, before the
-    end of a check stamps the build row: the check stamps no start, so an erasure may
-    have deleted the row while it ran, and a stamp writes the row before it reads the
-    reset that stops the turn."""
+    """Drop the recall reference, which holds keys of the shadow's memories, before a
+    turn that ends a check stamps the build row: the check stamps no start and the turn
+    read the state at the start of the pass, so an erasure may have deleted the row
+    since, and a stamp writes the row before it reads the reset that stops the turn."""
     t.detail.pop(RECALL_REFERENCE, None)
 
 
 async def _purge(t: _Turn) -> str:
     """A purge request since the build began: name no generation and delete the scope's
     centroids, which may hold the mean of a vector the request removed, then begin the
-    build again, whose fill deletes every dead row, the purged versions' among them."""
+    build again, whose fill deletes every dead row, the purged versions' among them. A
+    check's recall reference goes before the stamp writes the row (`_drop_reference`)."""
+    _drop_reference(t)
     if not await t.stamp_start(t.state.build):
         return "waiting"
     if t.serving:

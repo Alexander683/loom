@@ -385,10 +385,10 @@ async def _beside(
     """`plan` with the keys the readable shadow's copy rows of the scope propose beside
     the namespace's (`ShadowRead`), as many as the shadow's own share asks for
     (`_shadow_count`), routed by the clusters its `generation` row names, codes first at
-    the multiplier its check settled on; the plan's own when it proposes none or the
-    reader reads no set of the shadow. A read that fails is answered by the scan
-    (`failed`), and the shadow is read so for `INDEX_SKIP_SECONDS`."""
-    if plan.fact_keys is None or not read.pairs:
+    the multiplier its check settled on; the plan's own when it proposes none. A read
+    that fails is answered by the scan (`failed`), and the shadow is read so for
+    `INDEX_SKIP_SECONDS`."""
+    if plan.fact_keys is None:
         return plan
     count = await _shadow_count(q, read.shadow, where, params, ch)
     if isinstance(count, str):
@@ -421,12 +421,7 @@ async def _beside(
         _skips.put(_shadow_skip(q), True)
         return _scanned(q, plan.scan, vi.SKIP_FAILED)
     keys = dict.fromkeys(plan.fact_keys)
-    keys.update(
-        dict.fromkeys(
-            (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-            for r in rows
-        )
-    )
+    keys.update(dict.fromkeys(map(_fact_key, rows)))
     full = plan.full or sum(int(r["n"]) for r in rows) >= count
     return dataclasses.replace(plan, fact_keys=tuple(keys), full=full)
 
@@ -479,22 +474,10 @@ async def _shadow_share(
     failed."""
     label = names_sql(q, {})
     terms = [label, *filters]
-
-    def heads(terms: list[str]) -> Callable[[dict[str, Any]], Awaitable[int]]:
-        return lambda bound: repo.kept_count(
-            q.org,
-            shadow,
-            scope=q.scope,
-            model=q.embedding_model,
-            terms=terms,
-            params=bound,
-            ch=ch,
-        )
-
     of = f"{SHADOW_SCOPE}:{q.scope}"
     readable, kept = await gather_or_cancel(
-        _counted(_kept, q, [label], params, heads([label]), scope=of),
-        _counted(_kept, q, terms, params, heads(terms), scope=of),
+        _counted(_kept, q, [label], params, _heads(q, shadow, [label], ch), scope=of),
+        _counted(_kept, q, terms, params, _heads(q, shadow, terms, ch), scope=of),
     )
     if readable == 0:
         return 1.0
@@ -622,10 +605,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         )
         _skips.put((q.org, q.namespace, q.scope), True)
         return _scanned(q, scan, vi.SKIP_FAILED)
-    keys = tuple(
-        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        for r in rows
-    )
+    keys = tuple(map(_fact_key, rows))
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
     return MemoryLegPlan(leg, scan, keys, full)
@@ -734,13 +714,15 @@ async def _clustered(
         )
         _skips.put(skip_key, True)
         return _scanned(q, scan, vi.SKIP_FAILED)
-    keys = tuple(
-        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        for r in rows
-    )
+    keys = tuple(map(_fact_key, rows))
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
     return MemoryLegPlan(leg, scan, keys, full, clamped)
+
+
+def _fact_key(r: Mapping[str, Any]) -> FactKey:
+    """The memory key of a candidate row of a graph or a coded copy."""
+    return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
 
 
 def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -789,18 +771,6 @@ async def _kept_shares(
     dead versions among them until the audit, so the share is that of its candidates the
     terms keep."""
     removals = narrowing.removals
-
-    def heads(terms: list[str]) -> Callable[[dict[str, Any]], Awaitable[int]]:
-        return lambda bound: repo.kept_count(
-            q.org,
-            q.namespace,
-            scope=q.scope,
-            model=q.embedding_model,
-            terms=terms,
-            params=bound,
-            ch=ch,
-        )
-
     rows_scope = q.scope if base is _graph_rows else f"{IVF_SCOPE}{q.scope}"
     rows_count = _counted(_rows, q, [], params, lambda _bound: base(q, ch), scope=rows_scope)
     try:
@@ -808,7 +778,8 @@ async def _kept_shares(
             # The removals' count does not need the base: sent together, they hold the
             # fact leg back by one round trip.
             rows, removed = await gather_or_cancel(
-                rows_count, _counted(_kept, q, [removals], params, heads([removals]))
+                rows_count,
+                _counted(_kept, q, [removals], params, _heads(q, q.namespace, [removals], ch)),
             )
         else:
             rows, removed = await rows_count, None
@@ -821,10 +792,28 @@ async def _kept_shares(
         if not narrowing.filters or (readable is not None and readable < cut):
             return Shares(readable, readable)
         terms = narrowing.terms()
-        kept = _share(await _counted(_kept, q, terms, params, heads(terms)), rows)
+        kept = _share(
+            await _counted(_kept, q, terms, params, _heads(q, q.namespace, terms, ch)), rows
+        )
     except CountFailed:
         return None
     return Shares(readable, kept)
+
+
+def _heads(
+    q: SearchQuery, namespace: str, terms: list[str], ch: _CHClient
+) -> Callable[[dict[str, Any]], Awaitable[int]]:
+    """The count of `namespace`'s heads of the request's scope that `terms` keep, with the
+    values `_counted` binds (`vector_index.kept_count`)."""
+    return lambda bound: repo.kept_count(
+        q.org,
+        namespace,
+        scope=q.scope,
+        model=q.embedding_model,
+        terms=terms,
+        params=bound,
+        ch=ch,
+    )
 
 
 def _share(kept: int | None, rows: int) -> float | None:

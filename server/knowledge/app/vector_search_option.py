@@ -120,7 +120,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -582,15 +582,54 @@ def _ivf_build(
     return (reason if reason in _IVF_REASONS else ""), checked, facts
 
 
-# A class's derived scope's `ivf` rows under its target: its `build`, `generation` and,
-# for documents, `recentre` rows, and the fresh tiers a generation's sets hold.
-_DERIVED_IVF: Final[Mapping[VectorClass, tuple[str, str, str]]] = {
-    "documents": (
+async def _document_set_rows(org: str, namespace: str) -> tuple[int, dict[int, int]]:
+    """The live chunks of the namespace's derived shadow at the serving model, which a
+    scan of it ranks, and its copy rows of each label set, set 0 among them."""
+    shadow, model = shadow_of(namespace), get_embedder().model_name
+    rows, sizes = await asyncio.gather(
+        repo.live_chunks(org, shadow, model=model),
+        copy_repo.set_sizes(org, shadow, model=model),
+    )
+    return rows, {set_id: sum(by.values()) for set_id, by in sizes.items()}
+
+
+async def _memory_set_rows(org: str, namespace: str) -> tuple[int, dict[int, int]]:
+    """The rows memory's build copies of each label set of the namespace's derived
+    shadow at the serving model, a value row and a key row of each live memory
+    (`memory_shadow_clusters.source_set_rows`), and all of them: the copy holds none of
+    the shadow's memories before the set, so these are the shadow's rows too."""
+    model = get_embedder().model_name
+    set_rows = await memory_shadow_clusters.source_set_rows(org, namespace, model=model)
+    return sum(set_rows.values()), set_rows
+
+
+@dataclass(frozen=True)
+class _DerivedIvf:
+    """A class's derived scope's `ivf`: its `build`, `generation` and `recentre` rows
+    under its target, None for a class whose deletes leave no clusters to re-centre; and
+    what a dry run plans it by (`set_rows`): the shadow's rows, then those of each label
+    set, set 0 among them, as its build plans them, since a set clusters on its own rows
+    alone."""
+
+    build: str
+    generation: str
+    recentre: str | None
+    set_rows: Callable[[str, str], Awaitable[tuple[int, dict[int, int]]]]
+
+
+_DERIVED_IVF: Final[Mapping[VectorClass, _DerivedIvf]] = {
+    "documents": _DerivedIvf(
         methods.SHADOW_BUILD_SLOT,
         methods.SHADOW_GENERATION_SLOT,
         methods.SHADOW_RECENTRE_SLOT,
+        _document_set_rows,
     ),
-    "memory": (methods.MEMORY_SHADOW_BUILD_SLOT, methods.MEMORY_SHADOW_GENERATION_SLOT, ""),
+    "memory": _DerivedIvf(
+        methods.MEMORY_SHADOW_BUILD_SLOT,
+        methods.MEMORY_SHADOW_GENERATION_SLOT,
+        None,
+        _memory_set_rows,
+    ),
 }
 
 
@@ -602,20 +641,20 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
     last counted (`shadow_domain.fresh_rows`), whether a delete outside the lease left
     documents clusters to re-centre, and its build's reason (why it failed or what it
     waits for) and recall. A build row of another method's build is no state of it."""
-    build_slot, generation_slot, recentre_slot = _DERIVED_IVF[cls]
+    derived = _DERIVED_IVF[cls]
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
             state_spec(cls),
-            [slot for slot in (build_slot, generation_slot, recentre_slot) if slot],
+            [s for s in (derived.build, derived.generation, derived.recentre) if s is not None],
             org=org,
             namespace=namespace,
         )
     }
-    row = rows.get(generation_slot) or {}
+    row = rows.get(derived.generation) or {}
     generation = methods.generation_of(str(row.get("value") or ""))
     served = row["detail"] if generation else {}
-    held = rows.get(build_slot) or {}
+    held = rows.get(derived.build) or {}
     built = held["detail"] if held and held["detail"].get("method") == vi.IVF else {}
     reason, checked, facts = _ivf_build(
         str(held["value"]) if built else "",
@@ -631,7 +670,9 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
         "fresh_rows": (
             sum(shadow_domain.fresh_rows(served, built, generation).values()) if generation else 0
         ),
-        "recentre_due": bool(generation and (rows.get(recentre_slot) or {}).get("value")),
+        "recentre_due": bool(
+            generation and derived.recentre and (rows.get(derived.recentre) or {}).get("value")
+        ),
         "ivf": VectorIvfStatus(
             probes=max(settings.vector_ivf_probes, int(served.get("probes") or 0))
         ),
@@ -923,19 +964,6 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     return await class_index_build.graph_rows(cls, org, shadow)
 
 
-async def _shadow_set_rows(org: str, namespace: str, cls: VectorClass) -> dict[int, int]:
-    """The rows of each label set of the namespace's derived shadow's copy at the
-    serving model, set 0 among them: a set clusters on its own rows alone
-    (`shadow_clusters`). Memory's are those its build copies, a value row and a key row
-    of each live memory (`memory_shadow_clusters.source_set_rows`): its copy holds none
-    before the set."""
-    model = get_embedder().model_name
-    if cls == "memory":
-        return await memory_shadow_clusters.source_set_rows(org, namespace, model=model)
-    sizes = await copy_repo.set_sizes(org, shadow_of(namespace), model=model)
-    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
-
-
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     """The scopes as a viewer reads them (`rules.redact`): the sizes of the documents
     whole-namespace scope alone, and each agent scope as `agent#<n>`. The agent scopes
@@ -1087,9 +1115,8 @@ async def _dry_run(
     the build's width of its base tables, every agent's of a conversation
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more, but
     for a derived shadow's, which states the scan of the shadow's own vectors. A derived
-    shadow's clusters are planned over its copy rows of each label set, as its build
-    plans them, memory's over the rows its build copies (`_shadow_set_rows`). A cleared
-    override whose class default is a graph
+    shadow's clusters are planned over its rows of each label set, as its build plans
+    them (`_DerivedIvf.set_rows`). A cleared override whose class default is a graph
     or clusters costs the class's scan, which reads the scope
     (`reference.unbuilt_default`), but where it leaves the documents default's graph
     asked for, or the namespace's graph that fills the scope's partition
@@ -1104,15 +1131,10 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     set_rows = None
-    if change.scope == DERIVED_SCOPE and method == vi.IVF and cls == "memory":
-        # The copy holds none of the shadow's memories before the set: the rows its
-        # build copies are the shadow's rows too.
-        set_rows = await _shadow_set_rows(org, namespace, cls)
-        rows = sum(set_rows.values())
+    if change.scope == DERIVED_SCOPE and method == vi.IVF:
+        rows, set_rows = await _DERIVED_IVF[cls].set_rows(org, namespace)
     elif change.scope == DERIVED_SCOPE:
         rows = await _shadow_rows(org, namespace, cls)
-        if method == vi.IVF:
-            set_rows = await _shadow_set_rows(org, namespace, cls)
     elif method in _INDEXED and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))

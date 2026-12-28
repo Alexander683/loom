@@ -28,8 +28,8 @@ scope's centroids, or an open window or an earlier request that drops them; a pr
 before no read routes by what it deletes; a failed build begun again before its retry
 period, or a ready one that names no generation left as it is; an hourly look that
 misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
-and a check's end that writes its recall reference back, or a cut check whose reset
-moved that writes the row at all.
+and a check's end or a purge that writes its recall reference back, or a cut check
+whose reset moved that writes the row at all.
 """
 
 from __future__ import annotations
@@ -1116,6 +1116,33 @@ async def test_a_failed_check_counts_the_failure_and_writes_no_kept_reference(
     assert (written["reason"], written["prune"]) == (vi.RECALL_CHECK_FAILED, 7)
     assert "phase" not in written and app.RECALL_REFERENCE not in written
     assert world.failed == [(vector_ivf_build.FACTS.table_name, vi.RECALL_CHECK_FAILED)]
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_purge_during_a_check_writes_no_kept_reference(
+    monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    """A purge of a build whose check the pass's budget cut drops the recall reference
+    before its stamp writes the row: the turn read the state at the start of the pass, so
+    an erasure may have deleted the row since, and the build it begins again needs none."""
+    world = _Build(monkeypatch)
+    world.asked = asked
+    detail = {"reset": RESET, "phase": vi.PHASE_VERIFY, "generation": 6}
+    t = _turn(
+        {**detail, app.RECALL_REFERENCE: _KEPT},
+        build_value=vi.VERIFYING,
+        slots=_slots(),
+        reset=RESET,
+        started_at_age_ms=100,
+        purge_age_ms=10,
+    )
+
+    assert await world.turn(t) == ("begun" if asked else "waiting")
+
+    ((value, written, stamp),) = world.writes
+    assert (value, stamp) == (vi.VERIFYING, (vi.FILL_STARTED_AT,))
+    assert app.RECALL_REFERENCE not in written
+    assert world.begun == int(asked)
 
 
 @pytest.mark.parametrize("asked", [True, False])
