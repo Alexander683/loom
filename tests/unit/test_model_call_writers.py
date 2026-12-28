@@ -474,6 +474,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.code.app.index import ingest_pass as ip
+    from tests.unit.claims_fake import held_leases
 
     seen: list[tuple[str, str]] = []
 
@@ -501,6 +502,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     monkeypatch.setattr(ip, "_run_repo", run_repo)
     monkeypatch.setattr(ip, "_bootstrap_leg", leg)
     monkeypatch.setattr(ip, "_post_steps", nothing)
+    held_leases(monkeypatch)  # the poller holds the entry's refresh lease
     switch_off()
     asyncio.run(ip._run(ip.CodeIngestResult()))  # the poller: no caller
     caller = AuthInfo(
