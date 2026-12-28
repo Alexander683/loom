@@ -44,9 +44,9 @@ _FORMATTER_SELECTED = re.compile(
     r"\b(?:selected|chosen|picked|used|created|built|loaded|registered)\b"
 )
 _FORMAT_TOPIC = re.compile(
-    r" +(?:for|of) +(?:(?:the|an?) +)?"
-    r"(?:(?!(?:the|an?|their|its|to|and|that|which|in|by|with)\b)[\w-]+ +){0,4}?"
-    r"(?:orders?|ordered|sorted|round[ -]?trip)\b"
+    r" +(?:for|of)(?: +(?:the|an?))?"
+    r"(?: +(?!(?:the|an?|their|its|to|and|or|but|that|which|who|whose|where|when|while|"
+    r"before|after|in|by|with|without|using|via)\b)[\w-]+){1,6}"
 )
 _ORDER = re.compile(
     rf"(?:{_FORMAT_STEP}|where does (?-i:str)\(\) )"
