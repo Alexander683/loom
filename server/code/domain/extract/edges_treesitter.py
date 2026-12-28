@@ -2279,7 +2279,7 @@ class _CallResolver:
             self.present = set(self.py_present)
         # The texts of the packages this file imports from,
         # for the re-export chain (`from fastapi import Depends`)
-        self._py_prefetched = "py_init_texts" in (lane_context or {})
+        self._py_inexact = set((lane_context or {}).get("py_inexact", ()))
         self.py_init_texts = dict((lane_context or {}).get("py_init_texts", {}))
         # The roots the checkout's manifests declare for this importer
         self.py_roots = tuple((lane_context or {}).get("py_roots") or ())
@@ -2910,17 +2910,17 @@ class _CallResolver:
         path = self._py_path_of(spec)
         # Ingest caps the read. Missing text is not evidence of an
         # unshadowed definition, even when the name table has a hit.
-        if not path or (self._py_prefetched and path not in self.py_init_texts):
+        if not path or path not in self.py_init_texts or path in self._py_inexact:
             return False
         hits = self._py_call_pairs(name, path)
-        if not hits and path in self.py_init_texts:
+        if not hits:
             # A second import can supply the destination's text. Without
             # it a name match cannot rule out a replaced declaration.
             target = self._py_exports(path).imports.get(name)
             if not target:
                 return False
             dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
-            if dest not in self.py_init_texts:
+            if dest not in self.py_init_texts or dest in self._py_inexact:
                 return False
             hits = self._py_call_pairs(target[1], dest)
         if len(hits) != 1:
@@ -2938,7 +2938,7 @@ class _CallResolver:
     def _py_call_pairs(self, name: str, path: str) -> set[tuple[str, str]]:
         from server.code.domain.extract.lang_python import module_scope
 
-        if path in self.py_init_texts and name not in self._py_exports(path).definitions:
+        if name not in self._py_exports(path).definitions:
             return set()
         scope = module_scope(path)
         rows = self._once(("py callable", name), lambda: [
@@ -2947,16 +2947,21 @@ class _CallResolver:
         ])
         return self._pairs(rows, f"{scope}::{name}")
 
+    def renamed_import(self, receiver: str, bare: str) -> tuple[str, str] | None:
+        if self.python and not receiver:
+            binding = self.py_bindings.get(bare)
+            if binding and binding[1] and binding[1] != bare:
+                return binding
+        return None
+
     def imported_call(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
     ) -> tuple[str, str, float] | None | bool:
         """Resolve calls separately from import reads and base types."""
-        if self.python and not receiver:
-            binding = self.py_bindings.get(bare)
-            if binding and binding[1] and binding[1] != bare:
-                return self._once(
-                    ("py renamed", bare), lambda: self._py_renamed_call(bare, binding)
-                )
+        if binding := self.renamed_import(receiver, bare):
+            return self._once(
+                ("py renamed", bare), lambda: self._py_renamed_call(bare, binding)
+            )
         return self.import_bound(receiver, bare, candidates)
 
     def import_bound(
@@ -3769,7 +3774,9 @@ def extract_edges_and_misses(
                     ranges = ((child.start_byte, child.end_byte),)
                     if edge is not None:
                         edges.append(replace(edge, site_ranges=ranges))
-                    elif not (
+                    # A local alias is not a missing repository name. Direct
+                    # closure repair would attach an unrelated namesake.
+                    elif not resolver.renamed_import(receiver, bare) and not (
                         # `Widget(5)` / `DB::Widget(5)`, the temporary form: a
                         # name the ladder could not bind as a function but
                         # that names a class is a construction

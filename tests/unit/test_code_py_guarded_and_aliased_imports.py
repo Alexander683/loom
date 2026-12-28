@@ -5,6 +5,8 @@ never a namesake called `g` and never a library's `f`."""
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 pytest.importorskip("tree_sitter_python")
@@ -85,7 +87,14 @@ def _calls(*, restricted: bool = False) -> dict[str, str | None]:
         wanted = collect_call_names(pf)
         names = {key: rows for key, rows in names.items() if key in wanted}
     edges, misses = extract_edges_and_misses(
-        pf, gate_name_table(names, "python"), None, None, {"py_present": set(FILES)}
+        pf,
+        gate_name_table(names, "python"),
+        None,
+        None,
+        {
+            "py_present": set(FILES),
+            "py_init_texts": {path: data.decode() for path, data in FILES.items()},
+        },
     )
     by_line = {e.line: e.to_qualified_name for e in edges if e.edge_kind == "calls"}
     assert not any(getattr(m, "line", 0) == 6 for m in misses)
@@ -262,7 +271,10 @@ def test_an_imported_value_does_not_become_a_callable_through_renaming(definitio
         gate_name_table(rows, "python"),
         None,
         None,
-        {"py_present": {pf.path, module.path, "pkg/__init__.py"}},
+        {
+            "py_present": {pf.path, module.path, "pkg/__init__.py"},
+            "py_init_texts": {module.path: definition},
+        },
     )
     calls = [e.to_qualified_name for e in edges if e.edge_kind == "calls"]
     assert calls == (["pkg.impl::helper"] if definition.startswith("class") else [])
@@ -270,7 +282,10 @@ def test_an_imported_value_does_not_become_a_callable_through_renaming(definitio
     lookup = callee_targets(
         pf,
         gate_name_table(rows, "python"),
-        {"py_present": {pf.path, module.path, "pkg/__init__.py"}},
+        {
+            "py_present": {pf.path, module.path, "pkg/__init__.py"},
+            "py_init_texts": {module.path: definition},
+        },
     )
     assert lookup.get("fast") == ("pkg.impl::helper" if definition.startswith("class") else None)
 
@@ -467,3 +482,43 @@ def test_an_incomplete_source_read_cannot_verify_a_replaced_declaration(count: i
         imports + "from pkg.impl import helper as fast\ndef run(): return fast()\n"
     ).encode()
     assert _package_calls(files, prefetched=count) == []
+
+
+@pytest.mark.parametrize("read", ["no source", "truncated", "verified", "rebound"])
+async def test_a_renamed_call_requires_verified_source_and_cannot_be_repaired_by_alias(
+    read: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import ingest_edges, ingest_resolve
+
+    data = b"def helper(): return 42\n"
+    full = data if read == "verified" else data + b"from utility import helper\n"
+    pf = parse_file(
+        "app/main.py",
+        b"from pkg.impl import helper as fast, helper\ndef run():\n    fast()\n    helper()\n    other()\n",
+    )
+    module = parse_file("pkg/impl.py", full)
+    assert pf and module
+    pf.includes = [module.path]
+    actual = next(s for s in module.symbols if s.name == "helper")
+    table = {"helper": [(actual.id, actual.qualified_name, actual.kind)]}
+    ctx = None
+    if read != "no source":
+        repo = AsyncMock()
+        repo.live_text_for_path.return_value = data.decode()
+        monkeypatch.setattr(
+            ingest_edges, "_live_paths", AsyncMock(return_value={module.path, pf.path})
+        )
+        monkeypatch.setattr(ingest_edges, "_py_roots_for", AsyncMock(return_value=()))
+        git = AsyncMock(return_value=None if read == "truncated" else full.decode())
+        monkeypatch.setattr(ingest_resolve, "_git_text", git)
+        # The cached text must have the same origin on a second read.
+        ns = "imports-" + read
+        await ingest_resolve._package_json_text(repo, "o", ns, module.path)
+        ctx = await ingest_edges._py_lane_context(repo, "o", ns, pf, None)
+        git.assert_awaited_once()
+    edges, misses = extract_edges_and_misses(pf, table, None, None, ctx)
+    calls = {e.line: e.to_qualified_name for e in edges if e.edge_kind == "calls"}
+    assert calls.get(3) == ("pkg.impl::helper" if read == "verified" else None)
+    assert calls.get(4) == "pkg.impl::helper"
+    assert {m.callee_name for m in misses} == {"other"}
