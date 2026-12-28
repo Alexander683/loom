@@ -615,9 +615,8 @@ _READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
 RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
 # The same of a namespace's and of a session's, whose readers may go on asking: a read
 # after the step records a row again, also where it finds nothing. Every item row of a
-# namespace is residue, since it holds an address: once its documents and mirrors went, no
-# read serves an item. One can still add a row behind the step while the last of them go,
-# of a held document's mirror too, which is forgotten after the step; the next try deletes it.
+# namespace counts: it holds an address, and no read serves an item once the documents and
+# mirrors went.
 RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = '{ITEM}' OR {_READ_BY_THEN}))"
 RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
 # What a census counts of a namespace's latency readings (`loom.events`): those of the

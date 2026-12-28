@@ -2621,19 +2621,29 @@ _BESIDE_OTHER_ROWS = frozenset(
 )
 
 
+# Census tables a namespace lookup leaves out because no read serves their rows to an
+# owner of the name. A run's record of the namespaces it read is read back only by run
+# key (`run_reads.reads_of`); it holds names, no content, and is kept
+# `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
+# it would take the name from the writer who searched it first.
+_NOT_INHERITED = frozenset({"loom.run_reads"})
+# Census tables whose own predicate is the plain namespace with a bound in time, which no
+# namespace lookup takes.
+_BOUNDED_BY_TIME = frozenset({"loom.events", "loom.run_reads"})
+
+
 def namespace_tables() -> list[str]:
     """The census tables that hold a namespace's rows under its `namespace` column:
-    the namespace scope's substrates less those whose rows sit beside rows of the others
-    (`_BESIDE_OTHER_ROWS`) and those with a predicate of their own: counted org-wide, by
-    the namespace asked in and the memory namespace quoted, or only up to the erasure
-    (`loom.run_reads`). A run's reads are served by run key alone and hold names, no
-    content, and a read of a name that holds nothing leaves one, so counting them would
-    take the name from the writer who searched it first. `loom.events`, also counted only
-    up to the erasure, stays: its readings are read back by namespace."""
+    the namespace scope's substrates less those with a predicate of their own (counted
+    org-wide, or by the namespace asked in and the memory namespace quoted) other than a
+    bound in time (`_BOUNDED_BY_TIME`), those whose rows sit beside rows of the others
+    (`_BESIDE_OTHER_ROWS`) and those no read serves to an owner of the name
+    (`_NOT_INHERITED`)."""
+    left_out = _BESIDE_OTHER_ROWS | _NOT_INHERITED
     return [
         s.table
         for s in _CENSUS
-        if s.ns_pred in (None, EVENT_NS_UP_TO) and s.table not in _BESIDE_OTHER_ROWS
+        if (s.ns_pred is None or s.table in _BOUNDED_BY_TIME) and s.table not in left_out
     ]
 
 

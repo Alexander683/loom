@@ -4365,11 +4365,11 @@ privacy removal's whole purge of a document deletes the item reads of its addres
 
 A reader who goes on asking for an erased namespace, or goes on reading in an erased
 session or as an erased user, records more reads. So each scope's residue census counts the
-reads recorded up to the second the erasure was recorded in, in both stores, and an erasure
-completes while its readers keep reading; the step deletes every row it finds. The item
-reads of a session and of a user are bounded the same way. Those of a namespace all count,
-since each holds an address: once the namespace's documents and mirrors went, no read serves
-an item. A read answered before the last of them went, a held document's mirror included,
+reads recorded up to the second the erasure was recorded in, in both stores, and a
+later one does not fail the erasure; the step deletes every row it finds. The item reads of
+a session and of a user are bounded the same way. Those of a namespace all count, since each
+holds an address: once the namespace's documents and mirrors went, no read serves an item. A
+read answered before the last of them went, a held document's mirror included,
 can record one behind the step; that fails the run, and the next run deletes it.
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
