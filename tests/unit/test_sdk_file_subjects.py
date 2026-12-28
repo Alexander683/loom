@@ -743,6 +743,7 @@ def test_collection_and_conditional_wrapping_use_the_guarded_operands(query: str
     [
         ("worker", "agent"),
         ("list", "dictionary"),
+        ("list", "listing"),
         ("receipts", "entries"),
         ("keep", "flatten"),
         ("collecting", "suppressing"),
@@ -764,6 +765,14 @@ def test_only_the_requested_operation_type_and_operands_count(old: str, new: str
     ("old", "new"),
     [
         ("Worker", "Manager"),
+        ("receipts: list = []", "global receipts\n        receipts = []"),
+        ("receipts: list = []", "self = other\n        receipts = []"),
+        (
+            "receipts: list = []",
+            "if tasks:\n            return None\n        else:\n            return {}\n        receipts = []",
+        ),
+        ("self.batch_number is None", "(self := other).batch_number is None"),
+        ("self.batch_number is None", "any(self.batch_number for self in items)"),
         ("receipts", "receipts2"),
         ("batch_number", "batch_number2"),
         ("self.entries", "self.entries2"),
@@ -775,6 +784,17 @@ def test_only_the_requested_operation_type_and_operands_count(old: str, new: str
         ("        if receipts:", "            return None\n        if receipts:"),
         (".accounts", ".billing"),
         ("except Ledger", "except Exception"),
+        ("task()", "pass"),
+        ("for task in tasks:", "for task in []:"),
+        ("for task in tasks:", "for task in range(0):"),
+        (
+            "except Ledger as issue:",
+            "except Ledger:\n                pass\n            except Ledger as issue:",
+        ),
+        (
+            "except Ledger as issue:",
+            "except Exception:\n                pass\n            except Ledger as issue:",
+        ),
         ("issue.entries, list", "issue.items, list"),
         ("append", "extend"),
         ("extend", "append"),
@@ -826,6 +846,7 @@ def test_a_competing_owner_can_also_match_the_qualified_subject() -> None:
     [
         "return Ledger(receipts)",
         "return Ledger(records=receipts)",
+        "return Ledger(receipts, **options)",
         "raise Ledger(receipts)",
     ],
 )
@@ -838,6 +859,7 @@ def test_a_competing_owner_can_also_match_the_qualified_subject() -> None:
 )
 def test_the_constructor_and_return_order_can_vary(outcome: str, branches: str) -> None:
     first = _COLLECT.split("        if receipts:")[0] + "        " + outcome + "\n"
+    first = first.replace("        for task", "        options = {}\n        for task")
     second = _WRAP.split("        if self.batch_number")[0] + "        " + branches + "\n"
     files = _files(first, second)
     local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
@@ -922,3 +944,63 @@ def test_the_local_list_cannot_be_mutated_or_aliased_before_construction(
         _files(first, _WRAP), expected_commit=_COMMIT
     )
     assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "if self.active:\n    return None\nelse:\n    return {}",
+        "while True:\n    pass",
+        "assert False",
+        "self = other",
+        "del self",
+        "self.entries = None",
+    ],
+)
+def test_the_return_choice_must_be_reachable_on_the_original_receiver(prefix: str) -> None:
+    at = "        if self.batch_number"
+    second = _WRAP.replace(at, indent(prefix, " " * 8) + "\n" + at)
+    ast.parse(second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "**receipts",
+        "*receipts",
+        "receipts, *tasks",
+        "records=receipts, records=tasks",
+        "receipts, records=receipts",
+        "receipts, **receipts",
+    ],
+)
+def test_only_a_direct_unambiguous_argument_can_carry_the_list(args: str) -> None:
+    first = _COLLECT.replace("Ledger(receipts)", f"Ledger({args})")
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [("packed_labels", "packing_label"), ("batch_entries", "batch_entry")],
+)
+def test_wrapping_roles_are_distinct_even_when_the_words_share_roots(value: str, key: str) -> None:
+    second = _WRAP.replace("self.entries", "self." + value).replace("batch_number", key)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    operation = "entries under a batch number"
+    item, field = value.replace("_", " "), key.replace("_", " ")
+    assert local
+    assert local.shortlist(
+        _BOTH.replace(operation, f"{item} under a {field}"), expected_commit=_COMMIT
+    ) == tuple(_files(_COLLECT, second))
+    assert not local.shortlist(
+        _BOTH.replace(operation, f"{field} under {item}"), expected_commit=_COMMIT
+    )

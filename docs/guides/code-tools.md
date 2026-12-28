@@ -348,11 +348,12 @@ A question can also describe the two branches of a check. For example,
 collecting exceptions and where does Ledger decide whether to wrap
 entries under a batch number?” Here `Worker` must be the direct base
 of `Courier` and no other declaration can match the combined name.
-The handler must append the checked value on one branch and extend
-the same list on the other. The next statement must pass that list
-to `Ledger` directly or under a nonempty check. Other uses of the list
-rule out this match. A method on `Ledger` must return the entries
-either directly or under that key.
+The first exception handler must append the checked value on one
+branch and extend the same local list on the other. The next statement
+must pass the list to `Ledger` directly or under a nonempty check.
+Other uses of the list rule out this match. A method on `Ledger` must
+return the entries either directly or under that key. Use the exact
+words in the list, value and key names, with spaces for underscores.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does

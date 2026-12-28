@@ -8,7 +8,6 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from hashlib import sha256
-from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import paired_locations
@@ -25,6 +24,7 @@ _STEP = re.compile(
     r"(?i:where) (does )?(?:the ([A-Z][A-Za-z]+) ([a-z]+)|([A-Z][A-Za-z]+)) ([a-z ]+)"
 )
 _TYPES = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
+_COLLECTIONS = frozenset({"dict", "list", "tuple", "str", "set"})
 _GRAMMAR = frozenset(
     "a an the and for from in at on of with its own those these one both into".split()
 )
@@ -39,8 +39,13 @@ _OTHER = re.compile(
 
 class _Guard(NamedTuple):
     operation: str
-    value: tuple[bytes, ...]
-    operand: tuple[bytes, ...]
+    value: bytes
+    operand: bytes
+
+
+def _operand(name: str) -> bytes:
+    # Stemming can make the key and value indistinguishable or drop a digit.
+    return sha256(name.replace(" ", "_").encode()).digest()
 
 
 class _Action(NamedTuple):
@@ -65,6 +70,8 @@ def _guarded(name: str, base: str, op: str, terms: _Terms) -> _Action | None:
     if keep and (keep[3] or keep[4]):
         action = "collect" if keep[4] else "keep"
         value, operand = _TYPES.get(keep[1], keep[1]), keep[2]
+        if value not in _COLLECTIONS:
+            return None
     elif wrap and not base:
         action = "wrap"
         value, operand = wrap.groups()
@@ -72,8 +79,8 @@ def _guarded(name: str, base: str, op: str, terms: _Terms) -> _Action | None:
         return None
     if _OTHER.search(f"{base} {value} {operand}"):
         return None
-    guard = _Guard(action, tuple(terms(value)), tuple(terms(operand)))
-    words = frozenset(guard.value + guard.operand).difference(terms(name + " " + base))
+    guard = _Guard(action, _operand(value), _operand(operand))
+    words = frozenset(terms(value + " " + operand)).difference(terms(name + " " + base))
     if len(words) < 2:
         return None
     return _Action(name, guard, words, frozenset(), sha256(base.encode()).digest() if base else b"")
@@ -257,15 +264,31 @@ def _scope(tree: ast.Module) -> _Scope:
     return _Scope(frozenset(guards), frozenset(redirected))
 
 
-def _spoken(name: str) -> bool:
-    # The query accepts only words. Tokenization alone drops digits from names.
-    return name.isascii() and name.replace("_", "").isalpha()
+def _after_setup(fn: ast.FunctionDef) -> tuple[set[str], list[ast.stmt]]:
+    """Only simple local initialization can precede the guarded decision."""
+    lists: set[str] = set()
+    for i, stmt in enumerate(fn.body):
+        match stmt:
+            case ast.Expr(ast.Constant(str())) | ast.Pass():
+                continue
+            case ast.Assign([ast.Name(name)], value) | ast.AnnAssign(ast.Name(name), _, value) if (
+                name != "self"
+            ):
+                match value:
+                    case ast.List([]):
+                        lists.add(name)
+                        continue
+                    case ast.Dict([], []) | ast.Constant() | ast.Name():
+                        continue
+        return lists, fn.body[i:]
+    return lists, []
 
 
-def _wrapped(fn: ast.FunctionDef, terms: _Terms) -> _Guard | None:
-    match fn.body:
-        case [*_, ast.If(test, [yes], [no])] | [*_, ast.If(test, [yes], []), no]:
-            if any(
+def _wrapped(fn: ast.FunctionDef) -> _Guard | None:
+    _, steps = _after_setup(fn)
+    match steps:
+        case [ast.If(test, [yes], [no])] | [ast.If(test, [yes], []), no]:
+            if _bindings(fn)["self"] != 1 or any(
                 isinstance(n, ast.BoolOp) and isinstance(n.values[-1], ast.Constant)
                 for n in ast.walk(test)
             ):
@@ -275,13 +298,13 @@ def _wrapped(fn: ast.FunctionDef, terms: _Terms) -> _Guard | None:
                     case ast.Return(v), ast.Return(ast.Dict([key], [value])) if v and key:
                         item, field = _attr(v), _attr(key)
                         if (
-                            _spoken(item)
-                            and _spoken(field)
+                            item
+                            and field
                             and item != field
                             and _attr(value) == item
                             and any(_attr(part) in (item, field) for part in ast.walk(test))
                         ):
-                            return _Guard("wrap", tuple(terms(item)), tuple(terms(field)))
+                            return _Guard("wrap", _operand(item), _operand(field))
     return None
 
 
@@ -294,12 +317,7 @@ def _collection(node: ast.If) -> tuple[str, str, str] | None:
             ),
             [ast.Expr(ast.Call(ast.Attribute(ast.Name(dest), "append"), [single], []))],
             [ast.Expr(ast.Call(ast.Attribute(ast.Name(other), "extend"), [many], []))],
-        ) if (
-            dest == other
-            and _spoken(dest)
-            and obj != dest
-            and kind in {"dict", "list", "tuple", "str", "set"}
-        ):
+        ) if dest == other and obj != dest and kind in _COLLECTIONS:
             if all(
                 isinstance(v, ast.Attribute) and _name(v.value) == obj and v.attr == attr
                 for v in (single, many)
@@ -317,55 +335,71 @@ def _consumer(stmt: ast.stmt, target: str, dest: str) -> set[ast.Name]:
             stmt = then
     match stmt:
         case ast.Return(call) | ast.Raise(call) | ast.Assign(_, call) | ast.AnnAssign(_, _, call):
-            if isinstance(call, ast.Call) and _name(call.func) == target:
-                for arg in (*call.args, *(k.value for k in call.keywords)):
+            if (
+                isinstance(call, ast.Call)
+                and _name(call.func) == target
+                and not any(isinstance(arg, ast.Starred) for arg in call.args)
+                and len({k.arg for k in call.keywords}) == len(call.keywords)
+            ):
+                for arg in (*call.args, *(k.value for k in call.keywords if k.arg is not None)):
                     if isinstance(arg, ast.Name) and arg.id == dest:
                         return reads | {arg}
     return set()
 
 
 def _kept(
-    fn: ast.FunctionDef, target: str, terms: _Terms, bound: Mapping[str, int], shadowed: set[str]
+    fn: ast.FunctionDef, target: str, bound: Mapping[str, int], shadowed: set[str]
 ) -> Iterator[_Guard]:
-    lists: dict[str, int] = {}
-    for stmt in fn.body:
-        match stmt:
-            case ast.Assign([ast.Name(name)], ast.List([])) | ast.AnnAssign(
-                ast.Name(name), _, ast.List([])
-            ):
-                if bound[name] == 1:
-                    lists[name] = stmt.lineno
-    if not lists or "isinstance" in shadowed:
+    lists, steps = _after_setup(fn)
+    if not lists or len(steps) < 2 or bound["self"] != 1 or "isinstance" in shadowed:
         return
-    reads: dict[str, set[ast.Name]] = {n: set() for n in lists}
-    caught: dict[ast.stmt, str] = {}
-    for node in ast.walk(fn):
-        match node:
-            case ast.Name(n, ast.Load()) if n in lists:
-                reads[n].add(node)
-            case ast.ExceptHandler(ast.Name(t), alias, body) if (
-                t == target and alias and bound[alias] == 1
-            ):
-                caught.update(dict.fromkeys(body, alias))
-    for step, following in pairwise(fn.body):
-        if any(
-            isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue)) for n in ast.walk(step)
+    step, following = steps[:2]
+    match step:
+        case ast.For(_, ast.Name() | ast.Attribute(ast.Name()), [only], []):
+            step = only
+    caught = ""
+    if isinstance(step, ast.Try):
+        # An earlier handler could catch the exception before this decision.
+        if not step.handlers or step.orelse or step.finalbody:
+            return
+        handler = step.handlers[0]
+        if (
+            _name(handler.type) != target
+            or not handler.name
+            or bound[handler.name] != 1
+            or not all(
+                isinstance(s, (ast.Expr, ast.Assign, ast.AnnAssign))
+                and isinstance(s.value, ast.Call)
+                for s in (*step.body, *handler.body[:-1])
+            )
         ):
-            continue
-        for node in ast.walk(step):
-            if not isinstance(node, ast.If) or not (proof := _collection(node)):
-                continue
-            kind, dest, obj = proof
-            if kind in shadowed or dest not in lists or lists[dest] >= step.lineno:
-                continue
-            # Every other use can alias or mutate the list, including a slice write.
-            consumer = _consumer(following, target, dest)
-            if not consumer or reads[dest].difference(consumer, ast.walk(node)):
-                continue
-            guard = _Guard("keep", tuple(terms(kind)), tuple(terms(dest)))
-            yield guard
-            if caught.get(node) == obj:
-                yield guard._replace(operation="collect")
+            return
+        caught = handler.name
+        step = handler.body[-1]
+    if not isinstance(step, ast.If) or not (proof := _collection(step)):
+        return
+    kind, dest, obj = proof
+    if kind in shadowed or dest not in lists or bound[dest] != 1:
+        return
+    consumer = _consumer(following, target, dest)
+    if not consumer:
+        return
+    # Every other use can alias or mutate the list, including a slice write.
+    permitted = set(ast.walk(step)) | consumer
+    for node in ast.walk(fn):
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and dest in node.names:
+            return
+        if (
+            isinstance(node, ast.Name)
+            and node.id == dest
+            and isinstance(node.ctx, ast.Load)
+            and node not in permitted
+        ):
+            return
+    guard = _Guard("keep", _operand(kind), _operand(dest))
+    yield guard
+    if caught == obj:
+        yield guard._replace(operation="collect")
 
 
 def _base(cls: ast.ClassDef, catalog: FileCatalog) -> bytes:
@@ -436,7 +470,7 @@ def _method(
     if any(name.lstrip("_").partition("_")[0] == "merge" for name in operations):
         verbs.update(terms("combine"))
     verbs.update(kept)
-    if not target and (guard := _wrapped(fn, terms)):
+    if not target and (guard := _wrapped(fn)):
         verbs.add(guard)
     return _Method(
         frozenset(verbs),
@@ -515,7 +549,7 @@ def sites(
             hidden.update(getattr(p, "name", "") for p in (*cls.type_params, *fn.type_params))
         if target.name in hidden:
             continue
-        kept = tuple(_kept(fn, target.name, terms, bindings(fn), hidden | here.keys()))
+        kept = tuple(_kept(fn, target.name, bindings(fn), hidden | here.keys()))
         caller = _method(fn, terms, origin.guards, target.name, kept)
         if not caller:
             continue
