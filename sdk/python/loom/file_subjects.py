@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
@@ -35,16 +36,24 @@ class _Action(NamedTuple):
 
 def _action(step: str, terms: _Terms) -> _Action | None:
     match = _STEP.fullmatch(step)
-    if not match or _OTHER_INTENT.search(step) or _OTHER.search(match[4]):
+    if not match or "  " in step or _OTHER_INTENT.search(step) or _OTHER.search(match[4]):
         return None
     auxiliary, article, name, operation = match.groups()
     first, _, rest = operation.partition(" ")
     base = ""
-    if article and not auxiliary and not first.endswith("s"):
+    if article:
+        # In "does the Reader manager ..." the subject could be the manager.
+        # Only accept a noun between a class name and an inflected verb.
+        if auxiliary:
+            return None
         base = first
         first, _, rest = rest.partition(" ")
     if not rest or first in ("is", "was", "gets", "has") or not (auxiliary or first.endswith("s")):
         return None
+    # Spell out Python's short type names only once per concept.
+    types = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
+    rest = " ".join(types.get(word, word) for word in rest.split())
+    operation = first + " " + rest
     required: _Words = frozenset()
     if " and " in operation:
         # Two final objects can share the operation. Both need evidence.
@@ -56,7 +65,7 @@ def _action(step: str, terms: _Terms) -> _Action | None:
             return None
     # A second noun in the same clause can share a word with the other
     # class name. Only the current subject is automatic evidence.
-    words = frozenset(terms(operation)).difference(terms(name))
+    words = frozenset(terms(operation)).difference(terms(name), terms(base))
     if len(frozenset(terms(rest)) & words) < 2:
         return None
     return _Action(name, sha256(base.encode()).digest() if base else b"", words, required)
@@ -70,7 +79,11 @@ class _Construction(NamedTuple):
 def _constructions(catalog: FileCatalog) -> Iterator[_Construction]:
     for link in catalog._links:
         caller, target = link.caller, link.target
-        if link.kind != "calls" or target.kind != "class":
+        if (
+            link.kind != "calls"
+            or caller.kind not in ("method", "function")
+            or target.kind != "class"
+        ):
             continue
         path, _, name = caller.qualified.rpartition("::")[0].rpartition("::")
         owners = catalog._owners.get(name, ())
@@ -84,6 +97,36 @@ def _constructions(catalog: FileCatalog) -> Iterator[_Construction]:
             and target.qualified == target.path[:-3].replace("/", ".") + "::" + target.name
         ):
             yield _Construction(owners[0], link)
+
+
+def _candidates(catalog: FileCatalog) -> list[tuple[_Construction, list[_Declaration]]]:
+    """Use the same limits before asking for source and before parsing it."""
+    constructions = list(_constructions(catalog))
+    if not constructions or len(constructions) > 64:
+        return []
+    paths = {d.path for owner, link in constructions for d in (owner, link.target)}
+    if sum(m.size_bytes or 0 for m in catalog._modules if m.path in paths) > 256 * 1024:
+        return []
+    targets = {link.target.qualified: link.target for _, link in constructions}
+    members: dict[str, list[_Declaration]] = {}
+    for rows in catalog._owners.values():
+        for row in rows:
+            name, _, leaf = row.qualified.rpartition("::")
+            target = targets.get(name)
+            if (
+                target
+                and row.kind in ("method", "function")
+                and leaf == row.name
+                and row.path == target.path
+                and target.start < row.start <= row.end <= target.end
+            ):
+                members.setdefault(name, []).append(row)
+    # _member checks the class namespace for each method.
+    return [
+        (site, methods)
+        for site in constructions
+        if (methods := members.get(site.link.target.qualified)) and len(methods) <= 128
+    ]
 
 
 def subjects(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Action, _Action] | None:
@@ -101,7 +144,7 @@ def subjects(catalog: FileCatalog, query: str, terms: _Terms) -> tuple[_Action, 
         owner.name == left.name
         and link.target.name == right.name
         and _locations(query, (owner.path, link.target.path))
-        for owner, link in _constructions(catalog)
+        for (owner, link), _ in _candidates(catalog)
     ):
         return left, right
     return None
@@ -121,6 +164,21 @@ def _identifiers(fn: ast.FunctionDef, terms: _Terms, target: str = "") -> _Words
     called = False
     while pending:
         node = pending.pop()
+        if sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias):
+            continue
+        if isinstance(node, ast.AnnAssign):
+            # Local annotations do not execute, even if they contain calls.
+            if node.value is not None:
+                pending.append(node.value)
+            continue
+        if isinstance(node, ast.If):
+            if isinstance(node.test, ast.Constant):
+                pending.extend(node.body if node.test.value else node.orelse)
+                continue
+            if (isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING") or (
+                isinstance(node.test, ast.Attribute) and node.test.attr == "TYPE_CHECKING"
+            ):
+                continue
         if isinstance(node, (ast.Lambda, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             return frozenset()
         if (
@@ -162,24 +220,17 @@ def sites(
 ) -> tuple[Site, ...]:
     if not sources or not catalog._links:
         return ()
-    candidates = list(_constructions(catalog))
-    paths = {d.path for owner, link in candidates for d in (owner, link.target)}
-    if len(candidates) > 64 or sum(len(sources[p]) for p in paths) > 256 * 1024:
-        return ()
+    candidates = _candidates(catalog)
+    paths = {d.path for (owner, link), _ in candidates for d in (owner, link.target)}
     for path in paths:
         if path not in trees:
             try:
                 trees[path] = ast.parse(sources[path])
             except (SyntaxError, ValueError, OverflowError, RecursionError):
                 return ()
-    members: dict[str, list[_Declaration]] = {}
-    for rows in catalog._owners.values():
-        for row in rows:
-            if row.kind in ("method", "function") and row.path in paths:
-                members.setdefault(row.qualified.rpartition("::")[0], []).append(row)
     found = []
     methods: dict[_Declaration, tuple[_Words, ...]] = {}
-    for site in candidates:
+    for site, rows in candidates:
         owner, link = site
         target = link.target
         tree = trees[owner.path]
@@ -187,6 +238,10 @@ def sites(
         if not member or not _direct_import(tree, link) or _bindings(tree)[owner.name] != 1:
             continue
         cls, fn = member
+        if sys.version_info >= (3, 12) and any(
+            getattr(p, "name", None) == target.name for p in (*cls.type_params, *fn.type_params)
+        ):
+            continue
         names = _bindings(trees[target.path])
         if _bindings(fn)[target.name] or names[target.name] != 1 or names["*"]:
             continue
@@ -194,15 +249,10 @@ def sites(
         if not caller:
             continue
         if target not in methods:
-            # _member checks the class namespace for each method.
-            if len(members.get(target.qualified, ())) > 128:
-                continue
             methods[target] = tuple(
                 _identifiers(body[1], terms)
-                for row in members.get(target.qualified, ())
-                if row.path == target.path
-                and row.qualified == target.qualified + "::" + row.name
-                and (body := _member(trees[target.path], target, row))
+                for row in rows
+                if (body := _member(trees[target.path], target, row))
             )
         bases = frozenset(
             sha256(b.id.lower().encode()).digest() for b in cls.bases if isinstance(b, ast.Name)

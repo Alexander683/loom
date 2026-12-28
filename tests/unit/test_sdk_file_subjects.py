@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import sys
 from typing import Any
 from unittest.mock import Mock
 
@@ -124,6 +126,10 @@ def test_declared_base_can_qualify_the_first_class() -> None:
 @pytest.mark.parametrize(
     "question",
     [
+        _REQUEST.replace("Courier collects", "does the Courier manager collect"),
+        _REQUEST.replace("Ledger stores", "does the Ledger client store"),
+        _REQUEST.replace("invoice", "invoice as well  as refund"),
+        _REQUEST.replace("balance", "balance together  with the refund"),
         _REQUEST.replace("collects", "cannot collect"),
         _REQUEST.replace("stores", "doesn't store"),
         _REQUEST.replace("stores", "doesn’t store"),
@@ -160,6 +166,33 @@ def test_unclear_subjects_leave_sources_unread(question: str) -> None:
         (_FIRST.replace("transfer.payload", "transfer.value  # payload\n    "), _SECOND),
         (_FIRST.replace("transfer.payload", "'transfer payload'"), _SECOND),
         (_FIRST.replace("transfer.payload", "record"), _SECOND),
+        (
+            _FIRST.replace(
+                "return Ledger(transfer.payload)",
+                "payload: Ledger(transfer.payload)\n        return 0",
+            ),
+            _SECOND,
+        ),
+        (
+            _FIRST.replace(
+                "return Ledger(transfer.payload)",
+                "unused: TransferPayload\n        return Ledger(0)",
+            ),
+            _SECOND,
+        ),
+        (
+            _FIRST,
+            _SECOND.replace(
+                "return self.write(invoice.balance)", "result: InvoiceBalance\n        return 0"
+            ),
+        ),
+        (
+            _FIRST.replace(
+                "return Ledger(transfer.payload)",
+                "if False:\n            return Ledger(transfer.payload)\n        return 0",
+            ),
+            _SECOND,
+        ),
         (_FIRST, _SECOND.replace("invoice.balance", "invoice.date")),
         (_FIRST, _SECOND.replace("invoice.balance", "'invoice balance'")),
         (
@@ -207,3 +240,88 @@ def test_the_index_must_record_a_call_between_the_named_classes(change: str) -> 
     local = _catalog(files).with_sources(_files(_FIRST, _SECOND), expected_commit=_COMMIT)
     assert local is not None
     assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("problem", ["too large", "no methods", "not owned"])
+def test_unusable_class_catalog_does_not_open_checkout(problem: str) -> None:
+    files = _listing()
+    if problem == "too large":
+        for file in files:
+            file["size_bytes"] += 135_002
+            file["loc"] += 1
+    elif problem == "no methods":
+        files[1]["declarations"].pop()
+    else:
+        files[1]["declarations"][1]["qualified_name"] = "src.accounts::Another::store"
+    read = Mock(side_effect=AssertionError("no checkout needed"))
+    local = _catalog(files).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+def test_a_qualifier_cannot_also_supply_an_action_term() -> None:
+    first = _FIRST.replace("Courier:", "Courier(Worker):").replace(
+        "transfer.payload", "self.worker.transfer"
+    )
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(
+        _REQUEST.replace("Courier", "the Courier worker"), expected_commit=_COMMIT
+    )
+
+
+def test_a_fixture_cannot_supply_a_constructor_link() -> None:
+    files = _listing()
+    files[0]["declarations"][1]["kind"] = "fixture"
+    local = _catalog(files).with_sources(_files(_FIRST, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _FIRST.replace(
+            "return Ledger(transfer.payload)",
+            "match self.config:\n            case {**Ledger}:\n                return Ledger(transfer.payload)",
+        ),
+        _FIRST.replace(
+            "return Ledger(transfer.payload)",
+            "if TYPE_CHECKING:\n            return Ledger(transfer.payload)\n        return 0",
+        ),
+        pytest.param(
+            _FIRST.replace("dispatch(", "dispatch[Ledger]("),
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax"),
+        ),
+        pytest.param(
+            _FIRST.replace("Courier:", "Courier[Ledger]:"),
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax"),
+        ),
+        pytest.param(
+            _FIRST.replace(
+                "return Ledger(transfer.payload)",
+                "type Result = Ledger(transfer.payload)\n        return 0",
+            ),
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="type alias syntax"),
+        ),
+    ],
+)
+def test_a_shadowed_or_type_only_call_cannot_name_a_second_file(first: str) -> None:
+    ast.parse(first)
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+def test_a_python_type_check_counts_once_for_each_spelling() -> None:
+    first = _FIRST.replace(
+        "return Ledger(transfer.payload)",
+        "if isinstance(transfer,dict):\n            return Ledger(transfer)",
+    )
+    local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)
+    assert local is not None
+    question = _REQUEST.replace("collects the transfer payload", "checks a dictionary transfer")
+    assert local.shortlist(question, expected_commit=_COMMIT) == tuple(_files(first, _SECOND))
+    question = _REQUEST.replace("collects the transfer payload", "checks a dictionary dict")
+    assert not local.shortlist(question, expected_commit=_COMMIT)

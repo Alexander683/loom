@@ -380,6 +380,8 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
             names[n.arg] += 1
         elif isinstance(n, ast.alias):
             names[n.asname or n.name.split(".")[0]] += 1
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names[n.rest] += 1
         elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
             names[n.name] += 1
         pending.extend(ast.iter_child_nodes(n))
