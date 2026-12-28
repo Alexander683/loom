@@ -79,14 +79,16 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         return False
     lead, question = parts
     if (
-        _ordered_anchors(lead.text) != names[:1]
+        "  " in lead.text
+        or "  " in question.text
+        or _ordered_anchors(lead.text) != names[:1]
         or _ordered_anchors(question.text) != names[1:]
         or _OTHER_INTENT.search(question.text)
         or _OTHER_OWNER.search(question.text)
         or class_request(lead.text)
         or re.search(
             r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
-            r"in addition|including|besides|with|followed by|"
+            r"in addition|including|besides|with|followed by|next to|beside|paired|"
             r"additionally|previous|instead|excluding|except|neither|nor|references?|"
             r"callers?|callees?|targets?|outputs?|results?|sources?|definitions?|"
             r"path (?:of|to)|methods|implementations?)\b",
@@ -94,7 +96,8 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
             re.I,
         )
         or re.search(
-            r"\b(?:files?|classes|method|modules?|locations?|optional|asked|ask|"
+            r"\b(?:files?|classes|method|modules?|optional|asked|ask|branches|branch|fork|"
+            r"checkout|revisions?|tags?|versions?|repos?|repositories|folders?|directories|"
             r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
             lead.text,
             re.I,
@@ -111,15 +114,23 @@ def _one_class(parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
         return False
     contrast = report.split(" but ")
     if len(contrast) == 2:
+        # The other class must be the subject of the observation
+        # or identify the test that exposed it.
+        context = re.escape(names[0])
+        if not (
+            re.match(rf"(?:My|Our|The|An?) {context} ", contrast[0])
+            or re.search(rf" in (?:my|our|the) {context} test$", contrast[1])
+        ):
+            return False
         subject = r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) [a-zA-Z]+(?: [a-zA-Z]+)? "
         observed = (
             r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
             r"receives?|contains?|produces?|raises?) "
         )
-        if not re.match(subject + observed, contrast[0]):
+        if not re.fullmatch(subject + observed + r"[a-zA-Z]+(?: [a-zA-Z]+)*", contrast[0]):
             return False
         if not (
-            re.match(subject + observed, contrast[1])
+            re.fullmatch(subject + observed + r"[a-zA-Z]+(?: [a-zA-Z]+)*", contrast[1])
             or re.fullmatch(
                 subject + r"(?:is|are|was|were) [a-z]+(?: in (?:my|our|the) [A-Za-z]+ test)?",
                 contrast[1],
