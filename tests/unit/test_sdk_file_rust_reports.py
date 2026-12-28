@@ -285,6 +285,8 @@ def test_the_same_result_can_receive_a_value_directly_or_after_a_conversion() ->
     "body",
     [
         "courier.redirect(return courier.signed_parcel.expired_deliveries)",
+        "if return courier.ready() { 0 } else { " + _BODY + " }",
+        "if let Some(parcel) = return courier.signed_parcel { " + _BODY + " } else { 0 }",
         "if let false = true { " + _BODY + " } else { 0 }",
         "if let _ = courier.signed_parcel { 0 } else { " + _BODY + " }",
         "if let Some(parcel) = Some(courier.signed_parcel) { 0 } else { " + _BODY + " }",
@@ -303,3 +305,17 @@ def test_a_return_can_wrap_the_named_call() -> None:
     local = _catalog(files).with_sources(files, expected_commit=_HEAD)
     assert local
     assert local.shortlist(_QUERY, expected_commit=_HEAD) == (_LIB,)
+
+
+@pytest.mark.parametrize("modifier", ["ref", "mut"])
+def test_pattern_modifiers_cannot_join_identifiers(modifier: str) -> None:
+    name = modifier + "_signed_parcel"
+    body = (
+        f"if let Some({modifier} _signed_parcel) = courier.ready() "
+        f"{{ send({name}) }} else {{ send(redirect(courier)) }}"
+    )
+    root = _ROOT.replace("courier: Courier", f"courier: Courier, {name}: Parcel")
+    files = _files(root.replace(_BODY, body))
+    local = _catalog(files).with_sources(files, expected_commit=_HEAD)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_HEAD)

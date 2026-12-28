@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_behaviors import _observation
 from loom.file_intent import sentences, simple_report
-from loom.file_rust import _code, _steps
+from loom.file_rust import _steps
 from loom.file_selection import _requested_count
 from loom.file_stage_links import (
     _BUDGET,
@@ -195,25 +195,62 @@ def _arm(step: Node, field: str) -> Node | None:
     return steps[0] if len(steps) == 1 else None
 
 
-def _converted(condition: Node, direct: Node | None, fallback: Node) -> str:
+def _guard(condition: Node) -> tuple[Node, str, str] | None:
+    """Keep a simple pattern binding separate from the input it tests."""
+    value = condition
+    binding = ""
+    if condition.type == "let_condition":
+        pattern = condition.child_by_field_name("pattern")
+        if not pattern or pattern.type != "tuple_struct_pattern":
+            return None
+        parts = _steps(pattern)
+        if (
+            len(parts) != 2
+            or _text(parts[0]) not in {"Some", "Ok", "Err"}
+            or parts[1].type != "identifier"
+            or not re.fullmatch(r"[a-z_]\w*", _text(parts[1]))
+        ):
+            return None
+        binding = _text(parts[1])
+        if not (tested := condition.child_by_field_name("value")):
+            return None
+        value = tested
+    field = value
+    if value.type == "call_expression":
+        if _steps(value.child_by_field_name("arguments")) or not (
+            method := value.child_by_field_name("function")
+        ):
+            return None
+        field = method
+    if field.type != "field_expression" or not (source := field.child_by_field_name("value")):
+        return None
+    if source.type not in ("identifier", "self"):
+        return None
+    return value, binding, _text(source)
+
+
+def _unary_call(node: Node | None) -> tuple[str, Node] | None:
+    if not node or node.type != "call_expression":
+        return None
+    target = node.child_by_field_name("function")
+    if not target or target.type not in ("identifier", "scoped_identifier"):
+        return None
+    args = _steps(node.child_by_field_name("arguments"))
+    return (_text(target), args[0]) if len(args) == 1 else None
+
+
+def _converted(direct: Node | None, fallback: Node, binding: str, source: str) -> bool:
     """The same call can take a value directly or a conversion of the same input."""
-    if not direct or direct.type != "call_expression" or fallback.type != "call_expression":
-        return ""
-    match = re.fullmatch(r"let[A-Z]\w*\(([a-z_]\w*)\)=([a-z_]\w*)\.\w+\(\)", _code(condition))
-    if not match:
-        return ""
-    binding, source = match.groups()
-    result = _code(direct.child_by_field_name("function"))
-    if (
-        not re.fullmatch(r"(?:\w+::)*\w+", result)
-        or _code(fallback.child_by_field_name("function")) != result
-        or _code(direct.child_by_field_name("arguments")) != f"({binding})"
-        or not re.fullmatch(
-            rf"\((?:\w+::)*\w+\({source}\)\)", _code(fallback.child_by_field_name("arguments"))
-        )
-    ):
-        return ""
-    return binding
+    left, right = _unary_call(direct), _unary_call(fallback)
+    return bool(
+        left
+        and right
+        and left[0] == right[0]
+        and left[1].type == "identifier"
+        and _text(left[1]) == binding
+        and (conversion := _unary_call(right[1]))
+        and _text(conversion[1]) == source
+    )
 
 
 def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
@@ -223,27 +260,20 @@ def _statements(step: Node, terms: _Terms) -> Iterator[tuple[_Words, _Words]]:
         return
     if not (condition := step.child_by_field_name("condition")):
         return
-    # Share a field or method result, never an arbitrary binding,
-    # irrefutable pattern or constant condition.
-    value = condition
-    if condition.type == "let_condition":
-        pattern = _code(condition.child_by_field_name("pattern"))
-        if not re.fullmatch(r"(?:Some|Ok|Err)\([a-z_]\w*\)", pattern):
-            return
-        if not (tested := condition.child_by_field_name("value")):
-            return
-        value = tested
-    if not re.fullmatch(r"[a-z_]\w*\.\w+(?:\(\))?", _code(value)) or not (
-        guard := _expression(value, terms)
-    ):
+    if not (tested := _guard(condition)):
+        return
+    value, binding, source = tested
+    if not (guard := _expression(value, terms)):
         return
     direct = _arm(step, "consequence")
     if direct and (evidence := _expression(direct, terms)):
         yield guard[0] | evidence[0], evidence[1]
     fallback = _arm(step, "alternative")
     if fallback and (evidence := _expression(fallback, terms)):
-        shared = _converted(condition, direct, fallback)
-        yield guard[0] | evidence[0] | frozenset(terms(shared)), evidence[1]
+        facts = guard[0] | evidence[0]
+        if binding and _converted(direct, fallback, binding, source):
+            facts |= frozenset(terms(binding))
+        yield facts, evidence[1]
 
 
 def library_root(catalog: FileCatalog, sources: Mapping[str, str]) -> Node | None:
