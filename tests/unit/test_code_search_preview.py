@@ -106,6 +106,7 @@ def ranked(monkeypatch):
         ns="ns",
         repo=handler.CodeRepo(),
         applied=None,
+        applied_after=None,
         after=AsyncMock(return_value=data.as_of),
     )
     monkeypatch.setattr(handler, "as_of_watch", AsyncMock(return_value=across))
@@ -224,12 +225,28 @@ async def test_fresh_search_still_expands_and_respects_the_spending_cap(expansio
     expansion.store.assert_not_called()
 
 
-async def test_a_short_deadline_still_skips_expansion_on_a_miss(expansion):
+@pytest.mark.parametrize("delay", [0, 1])
+async def test_the_memo_miss_spends_part_of_the_expansion_deadline(expansion, monkeypatch, delay):
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock()
+    monkeypatch.setattr(handler, "time", clock)
+    monkeypatch.setattr(handler.code_deadline, "time", clock)
+    expansion.lookup.side_effect = lambda *args: clock.advance(delay)
     request = CodeSearchInput(
-        query=QUERY, annotate=False, bodies="none", expand=True, deadline_ms=200
+        query=QUERY,
+        annotate=False,
+        bodies="none",
+        expand=True,
+        deadline_ms=handler.MODEL_LEG_MIN_MS + 500,
     )
     result = await handler.handle_code_search(request)
     expansion.lookup.assert_awaited_once()
+    if not delay:
+        expansion.complete.assert_awaited_once()
+        assert expansion.run.await_args.kwargs["extra_terms"] == ["process_jobs"]
+        assert not result.partial
+        return
     expansion.complete.assert_not_awaited()
     assert expansion.run.await_args.kwargs["extra_terms"] is None
     assert result.partial and "query expansion skipped" in result.partial_reason
@@ -269,6 +286,79 @@ async def test_a_cap_reached_during_the_probe_skips_both_models(expansion, monke
     expansion.complete.assert_not_awaited()
     expansion.run.assert_awaited_once()
     expansion.store.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "previous,requested",
+    [
+        ({"rerank": "none"}, {"rerank": "builtin:pick"}),
+        ({"rerank": "builtin:pick"}, {"rerank": "none"}),
+        ({"rerank": "none", "user_id": "first"}, {"rerank": "none", "user_id": "second"}),
+    ],
+)
+async def test_a_shared_ranking_needs_a_usable_replay_cursor(
+    expansion, monkeypatch, previous, requested
+):
+    from server.code.app import search_cursor as paging
+    from server.code.app.search import rerank
+
+    monkeypatch.setattr(settings, "code_search_cursor_enabled", True)
+    monkeypatch.setattr(rerank, "_pick_client", lambda *, issue: object() if issue else None)
+    pools, replies = {}, {}
+
+    def put_pool(org, ns, key, payload, *, indexed_commit, route):
+        pools[key] = dict(payload=payload, indexed_commit=indexed_commit)
+
+    async def get_pool(org, ns, key):
+        return pools[key]
+
+    def put(org, ns, key, result, *, indexed_commit):
+        replies[key] = dict(
+            payload=result.model_dump_json(exclude={"trace_run_id", "as_of"}),
+            indexed_commit=indexed_commit,
+        )
+
+    def get(org, ns, key):
+        expansion.cap.return_value = True
+        return replies.get(key)
+
+    async def bodies(repo, org, ns, model, entries):
+        return [
+            dict(chunk_id=e["id"], path=e["path"], content="body", start_line=2, end_line=5)
+            for e in entries
+        ]
+
+    monkeypatch.setattr(paging, "put_pool", put_pool)
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    monkeypatch.setattr(handler, "_page_bodies", bodies)
+    expansion.store.side_effect = put
+    expansion.lookup.side_effect = get
+    request = CodeSearchInput(
+        query="job errors when a queue is empty",
+        top_k=2,
+        embedding_model="m",
+        annotate=False,
+        bodies="none",
+        expand=True,
+        rerank="builtin:pick",
+    )
+    monkeypatch.setattr(handler, "_user_recent_dirs", AsyncMock(return_value=[]))
+    expansion.cap.return_value = True
+    plain = await handler.handle_code_search(request.model_copy(update=previous))
+    assert plain.has_more
+    request = request.model_copy(update=requested)
+    expansion.cap.return_value = False
+    first = await handler.handle_code_search(request)
+    replay = await handler.handle_code_search(request)
+    assert first.has_more and replay.has_more and replay.route.endswith("+memo")
+    page = await handler.handle_code_search(
+        request.model_copy(update={"cursor": replay.next_cursor})
+    )
+    assert [u.unit_id for u in page.results] == ["2", "3"]
+    assert replay._pool and first.next_cursor == replay.next_cursor
+    expansion.complete.assert_not_awaited()
+    assert expansion.run.await_count == 2
+    assert all(c.kwargs["rerank_endpoint"] == "none" for c in expansion.run.await_args_list)
 
 
 async def test_expansion_can_spend_the_budget_for_the_pick(expansion, monkeypatch):

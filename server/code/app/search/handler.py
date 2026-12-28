@@ -3,6 +3,7 @@ the post-ranking steps (risk annotations, top-hit escalation)."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Sequence
@@ -158,8 +159,7 @@ async def _single_search(
             thresholds=(abstain_threshold, noise_floor, confident_similarity),
             shipment=across.applied or "",
         )
-        with code_span("search.memo_probe"):
-            return key, await memo.get(org, ns, key)
+        return key, await _memo_for_request(org, ns, key, input, embedding_model, scope)
 
     memo_key, hit = None, None
     # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
@@ -230,7 +230,6 @@ async def _single_search(
     # the cause sentence is the first page's, and a later page has none to lose.
     pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
-        # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
 
     if (
@@ -540,6 +539,34 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
         logger.warning("code.search: risk annotation failed", exc_info=True)
         degradations.partial("code_index", "risk_unannotated", e)
         return 0
+
+
+async def _memo_for_request(
+    org: str, ns: str, key: str, input: CodeSearchInput, embedding_model: str, scope: SearchScope
+) -> dict[str, Any] | None:
+    """A shared ranking may carry a cursor issued for a different request."""
+    from server.code.app import search_cursor as paging
+    from server.code.app import search_memo as memo
+
+    with code_span("search.memo_probe"):
+        hit = await memo.get(org, ns, key)
+        if hit is None:
+            return None
+        payload = json.loads(hit["payload"])
+        cursor = payload.get("next_cursor")
+        if not cursor:
+            return None if payload.get("has_more") else hit
+        if not paging.enabled():
+            return None
+        try:
+            fields = paging.decode(
+                cursor, kind="s", params=_search_params_hash(input, embedding_model)
+            )
+        except paging.CursorError:
+            return None
+        if str(fields["r"]).partition(".")[2] != paging.search_scope_digest(scope):
+            return None
+        return hit
 
 
 async def _replay_memo_hit(
