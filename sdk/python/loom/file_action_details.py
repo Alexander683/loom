@@ -80,14 +80,14 @@ class Pair(NamedTuple):
 # Match one observed outcome. An observation in the first clause cannot
 # account for a request for more code in a later clause.
 _OUTCOME = re.compile(
-    r"(?:A|An|The|My|Our) [a-z]+(?: [a-z]+){0,2}(?: of (?:an?|the) [a-z]+){0,2} "
+    r"(?:A|An|The|My|Our) (?:[a-z]+ ){0,2}([a-z]+)(?: of (?:an?|the) [a-z]+){0,2} "
     r"(?:shows? up|appears?|disappears?|fails?|"
     r"(?:produces?|yields?|becomes?|remains?) [a-z]+(?: [a-z]+){0,2}"
     r"(?: with [a-z]+(?: [a-z]+){0,2})?)"
 )
 
 
-def _observation(text: str) -> bool:
+def _observed_object(text: str) -> str:
     # A leading participle can describe a plural subject. Keep any
     # request for a definition or caller elsewhere in the sentence.
     text = re.sub(
@@ -102,16 +102,17 @@ def _observation(text: str) -> bool:
         text,
         re.I,
     ):
-        return False
+        return ""
     # A row is a data position. Retain other location hints for the scope check.
     text = re.sub(r"\b(?:in|on) (?:one|each|a) (?:line|column|row|entry)\b", "of a record", text)
     text = re.sub(r" with different ([a-z]+)$", r" with varied \1", text)
     if _SEPARATE.search(text):
-        return False
+        return ""
     text = _POSITION.sub("", text)
     if restricted_location(text):
-        return False
-    return bool(_OUTCOME.fullmatch(text) and simple_report(text))
+        return ""
+    match = _OUTCOME.fullmatch(text)
+    return match[1] if match and simple_report(text) else ""
 
 
 def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
@@ -123,7 +124,7 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
     ):
         return None
     roles = class_roles(query)
-    if not roles or not _observation(pair.report):
+    if not roles or not (subject := _observed_object(pair.report)):
         return None
     names = {r.name for r in roles}
     anchors = _ordered_anchors(query)
@@ -181,6 +182,10 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
         details.append(Detail(owner.qualified, name, operands, frozenset(terms(hit[1]))))
         paths.append(owner.path)
     a, b = details
+    # The report must describe an object or a class in the two questions.
+    # A shared output alone could refer to unrelated inputs or repositories.
+    if (a.name | b.name | a.operands | b.operands).isdisjoint(terms(subject)):
+        return None
     if not a.operands - b.operands - b.name or not b.operands - a.operands - a.name:
         return None
     locations = paths[0], paths[1]
