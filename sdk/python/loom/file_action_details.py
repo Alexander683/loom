@@ -80,18 +80,22 @@ class Pair(NamedTuple):
 def _observation(text: str) -> bool:
     # A leading participle can describe a plural subject. Keep any
     # request for a definition or caller elsewhere in the sentence.
-    text = re.sub(r"^(Two|Several|Multiple) included (?=[a-z]+s give me )", r"\1 ", text)
+    text = re.sub(
+        r"^(?:Two|Several|Multiple) (?:included )?([a-z]+s) (?:give me|produce|yield|create) ",
+        r"The \1 produce ",
+        text,
+    )
     if not re.search(
-        r"\b(?:gives? me|shows? up|appears?|contains?|produces?|yields?|"
-        r"disappears?|duplicates?|fails?|becomes?|remains?|includes?)\b",
+        r"\b(?:shows? up|appears?|produces?|yields?|"
+        r"disappears?|fails?|becomes?|remains?)\b",
         text,
     ):
         return False
     if class_request(text) or re.search(
         r"\b(?:questions?|answers?|requests?|callers?|callees?|references?|"
-        r"targets?|both|also|too|desire|covers?|wants?|wish|interest|seeking|"
-        r"branches|commits|revisions|versions|checkouts|forks|refs|tags|heads|"
-        r"files?|directories|folders?|packages?|paths?|modules?|repos?|repositories)\b",
+        r"tasks?|scope|targets?|both|also|too|desire|covers?|wants?|wish|interest|seeking|"
+        r"finding|locating|identifying|listing|showing|including|across|releases?|worktrees?|"
+        r"branches|commits|revisions|versions|checkouts|forks|refs|tags|heads)\b",
         text,
         re.I,
     ):
@@ -104,7 +108,6 @@ def _observation(text: str) -> bool:
     text = _POSITION.sub("", text)
     if restricted_location(text):
         return False
-    text = re.sub(r"^(?:Two|Several|Multiple) [a-z]+s give me ", "The input contains ", text)
     return simple_report(text)
 
 
