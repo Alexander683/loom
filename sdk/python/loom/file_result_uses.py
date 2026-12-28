@@ -653,13 +653,10 @@ class ResultIndex:
                     builtin_len=not self._bindings(target[2])["len"]
                     and "len" not in self._scope(target[2]).redirected,
                 )
-                if use and (
-                    (cls.name, fn.name) in self._replacements(tree)
-                    # A module can be imported or assigned under more than one name.
-                    or (
-                        module
-                        and any(attr == link.target.name for _, attr in self._replacements(tree))
-                    )
+                # An explicit replacement can use an alias for the class or module.
+                if use and any(
+                    attr == fn.name or (module and attr == link.target.name)
+                    for _, attr in self._replacements(tree)
                 ):
                     return None
         if (

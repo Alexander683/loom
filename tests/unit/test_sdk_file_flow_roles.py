@@ -579,3 +579,29 @@ def test_forwarded_keywords_only_come_from_the_parameter(extra: str, same: bool)
         .replace("callbacks, parcel)\n", f"callbacks, parcel, {extra})\n")
     )
     _check({_SRC: helper, _DEST: dest}, _REPLACE, _ORDER if same else (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "if parcel is not None:\n            return",
+        "if callbacks is not None:\n            return",
+        "if callbacks:\n            raise ValueError",
+        "if parcel is None:\n            pass\n        else:\n            return",
+    ],
+)
+def test_an_early_exit_can_exclude_the_incoming_value(condition: str) -> None:
+    source = _HOOK[_DEST].replace(
+        "parcel = run_checks", condition + "\n        parcel = run_checks"
+    )
+    _check({**_HOOK, _DEST: source}, _REPLACE, (), links=_LINK)
+
+
+def test_the_object_being_constructed_is_not_a_supplied_input() -> None:
+    dest = _TEXT[_DEST].replace("read_shipping_label(header)", "read_shipping_label(self)")
+    _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)
+
+
+def test_an_alias_can_replace_the_constructor() -> None:
+    dest = _TEXT[_DEST] + "Alias = Parcel\nAlias.__init__ = object.__init__\n"
+    _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)

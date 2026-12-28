@@ -461,7 +461,7 @@ class Frame(NamedTuple):
 def frame(fn: ast.FunctionDef) -> Frame | None:
     """Index direct calls and the receiver of a forwarded value once per caller."""
     calls: dict[tuple[str, str], ast.Call | None] = {}
-    parameters = frozenset(a.arg for a in (*fn.args.args, *fn.args.kwonlyargs))
+    parameters = frozenset(a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs))
     for node in ast.walk(fn):
         if isinstance(
             node,
@@ -714,7 +714,10 @@ def _replace(
     seen: set[tuple[str, str]] = set()
     origin: tuple[str, str] | None = None
     for i, stmt in enumerate(steps[:-1]):
-        if _stops(stmt):
+        if _stops(stmt) or (
+            isinstance(stmt, ast.If)
+            and any(_name(n) in {value, registry} for n in ast.walk(stmt.test))
+        ):
             return None
         target, source = _assigned(stmt)
         if target == registry and isinstance(source, ast.Attribute) and _name(source.value):
