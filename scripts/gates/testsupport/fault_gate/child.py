@@ -29,10 +29,12 @@ command reads the gate's orgs alone.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -184,8 +186,13 @@ async def _pg_scan(conn: Any, scan: Scan) -> None:
     the rest read as JSON text, where a sealed field fails the scan as unreadable."""
     from server import boot
     from server.erasure.store.steps_pg import PG_CENSUS
+    from server.knowledge.domain import sealed_documents
+    from server.knowledge.store import pg_documents
 
-    sealed = {f"loom.{t.table}": t for t in boot.sealed_tables()}
+    # The published copies keep a delivery's sealed text, so the boot, which seals what it
+    # finds stored plain, does not list them.
+    copies = replace(sealed_documents.DELIVERIES, table=pg_documents.PUBLISHED, column="row")
+    sealed = {f"loom.{t.table}": t for t in (*boot.sealed_tables(), copies)}
     for name in sorted(PG_CENSUS):
         table = name.removeprefix("pg:")
         columns = await _pg_columns(conn, table)
@@ -482,6 +489,35 @@ def _heads(
     finally:
         client.close()
     return heads, embeddings, docs
+
+
+def _extracted(port: int, orgs: list[str]) -> dict[oracle.Ident, dict[int, int]]:
+    """The entity extractor's rewrites of the memory heads, from a replica's version history
+    (`Snapshot.extracted`): the first version of a text that holds a mark of the extractor,
+    over one of the same text that holds none. A write of the text again keeps the mark, so
+    it is no rewrite."""
+    from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
+
+    out: dict[oracle.Ident, dict[int, int]] = {}
+    client = _ch(port)
+    try:
+        rows = client.query(
+            "SELECT org, namespace, agent, user_id, session_id, memory_key,"
+            " arraySort(groupArray((version, content_sha256, marked))) FROM ("
+            " SELECT *, hasAny(entities, {marks:Array(String)}) AS marked"
+            " FROM loom.memory_versions FINAL WHERE org IN {orgs:Array(String)}"
+            ") GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(marked)",
+            parameters={"orgs": orgs, "marks": sorted(SENTINEL_ENTITIES)},
+        ).result_rows
+    finally:
+        client.close()
+    for *key, versions in rows:
+        out[tuple(key)] = {
+            int(new): int(old)
+            for (old, text, marked), (new, again, marks) in itertools.pairwise(versions)
+            if marks and not marked and again == text
+        }
+    return out
 
 
 def _sync(port: int) -> None:
@@ -806,6 +842,8 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         _read_heads(scan.snap, ports, scan.orgs, parts)
     else:
         oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
+    # Read after the workload's readback, so the history holds each version it answered.
+    scan.snap.extracted = _extracted(ports[0], scan.orgs)
     for replica, port in enumerate(ports, start=1):
         _ch_scan(port, replica, scan)
     await _residue(scan)
@@ -826,6 +864,7 @@ def dump(snap: oracle.Snapshot) -> dict[str, Any]:
         "pg_heads": keyed(snap.pg_heads),
         "ch_heads": [keyed(d) for d in snap.ch_heads],
         "ch_embeddings": [keyed(d) for d in snap.ch_embeddings],
+        "extracted": keyed(snap.extracted),
         "pg_docs": keyed(snap.pg_docs),
         "ch_docs": [keyed(d) for d in snap.ch_docs],
         "mirror_mismatches": snap.mirror_mismatches,
@@ -849,6 +888,9 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
         pg_heads=keyed(data["pg_heads"]),
         ch_heads=[keyed(d) for d in data["ch_heads"]],
         ch_embeddings=[keyed(d) for d in data["ch_embeddings"]],
+        extracted=keyed(
+            data["extracted"], lambda d: {int(new): int(old) for new, old in d.items()}
+        ),
         pg_docs=keyed(data["pg_docs"], int),
         ch_docs=[keyed(d, int) for d in data["ch_docs"]],
         mirror_mismatches=list(data["mirror_mismatches"]),

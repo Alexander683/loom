@@ -160,6 +160,33 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert [o["answer"] for o in load.ledger.other] == ["503 OVERLOADED"]
 
 
+async def test_a_failed_erasure_is_followed_until_recovery_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recovery worker resumes a saga that failed at a step, so only an abandoned one is
+    at its end."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers: list[dict[str, Any]] = []
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return Answer(200, answers.pop(0))
+
+    async def now(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(asyncio, "sleep", now)
+    failed = {"status": "failed", "failure_reason": "memory.tombstone: OVERLOADED: busy"}
+    for last, state in (
+        ({"status": "completed", "census": {"loom.memory": 0}}, "completed"),
+        ({"status": "failed", "failure_reason": "max_attempts (5) exceeded"}, "failed"),
+    ):
+        answers[:] = [failed, {"status": "in_progress"}, last]
+        e = Erasure(1, "user_id", "fg-a", "u", 0.0, ref="e-1")
+        await load.follow(e)
+        assert (e.state, answers, e.open()) == (state, [], False)
+
+
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [

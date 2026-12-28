@@ -220,6 +220,41 @@ def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     _fails(world, "I1", "request 4")
 
 
+def test_only_the_extractors_rewrite_of_the_last_version_explains_a_later_one() -> None:
+    """The entity extractor stores its entities as a new version of the text. A version over
+    any other one, such as a write applied twice and then rewritten, stays unexplained."""
+    world = _world()
+    last = _set(3, "k-3", version=300)
+    world.writes.append(last)
+    world.stored(last, version=500)
+    world.head(last.ident(), (last.memory_id, 500, False))
+    for replica in range(2):
+        world.snapshot.ch_embeddings[replica][last.ident()] = (500, 1024)
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 400}
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 300}
+    _passes(world)
+    world.readback[last.ident()] = replace(world.readback[last.ident()], sentinels=())
+    _fails(world, "I1", "request 3")
+
+
+def test_the_extractors_rewrites_are_the_first_marked_versions_of_a_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write of the same text over a marked version keeps the mark, and one of another
+    text may carry it over: neither is a rewrite."""
+    history = [(1, "x", 0), (2, "x", 1), (3, "x", 1), (4, "y", 1), (5, "z", 0), (6, "z", 1)]
+    client = SimpleNamespace(
+        query=lambda sql, parameters: SimpleNamespace(result_rows=[(*_ident("k-1"), history)]),
+        close=lambda: None,
+    )
+    monkeypatch.setattr(child, "_ch", lambda port: client)
+    assert child._extracted(0, [A]) == {_ident("k-1"): {2: 1, 6: 5}}
+    snap = Snapshot(extracted=child._extracted(0, [A]))
+    assert child.load(json.loads(json.dumps(child.dump(snap)))).extracted == snap.extracted
+
+
 def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
     """memory.bulk_get reports a deleted key as missing: its Postgres head gives the
     tombstone's version, and a key with no head lost its last write."""
