@@ -433,7 +433,7 @@ def test_an_earlier_exit_cannot_supply_a_result(
         "if self.ready:\n            return\n        elif self.done:\n            return\n        else:\n            return",
     ],
 )
-def test_check_that_the_input_can_reach_the_decoder(statement: str) -> None:
+def test_the_input_can_reach_the_encoder(statement: str) -> None:
     dest = _TEXT[_DEST].replace("self.content =", statement + "\n        self.content =")
     _check({**_TEXT, _DEST: dest}, _QUOTES, (), links=_LINK)
 
@@ -506,6 +506,23 @@ def test_a_guarded_encoding_of_an_input_field_reaches_the_helper() -> None:
     _check({_SRC: src, _DEST: dest}, _QUOTES, _ORDER, links=_LINK)
     billing = dest.replace('fields.get("label")', 'headers.get("billing")')
     _check({_SRC: src, _DEST: billing}, _QUOTES, (), links=_LINK)
+    for mutation in [
+        "self.headers = {}",
+        "self.headers.clear()",
+        'self.headers.pop("billing", None)',
+        'del self.headers["billing"]',
+    ]:
+        changed = billing.replace(
+            "header = self.headers", mutation + "\n        header = self.headers"
+        )
+        _check({_SRC: src, _DEST: changed}, _QUOTES.replace("shipping", "billing"), (), links=_LINK)
+    for before in ['self.headers.pop("other", None)', "self.other.clear()"]:
+        changed = billing.replace(
+            "header = self.headers", before + "\n        header = self.headers"
+        )
+        _check(
+            {_SRC: src, _DEST: changed}, _QUOTES.replace("shipping", "billing"), _ORDER, links=_LINK
+        )
     _check({_SRC: src, _DEST: billing}, _QUOTES.replace("shipping", "billing"), _ORDER, links=_LINK)
     _check(
         {_SRC: src, _DEST: dest.replace("if header else", "if payload else")},

@@ -356,8 +356,6 @@ def _strips(
 ) -> frozenset[bytes] | None:
     """Check a returned value on the input itself or a named part of the input."""
     steps = _body(helper)
-    if not steps:
-        return None
     # The prefix, separator and quotes all operate on the same input.
     literal_types = {
         type(node.value)
@@ -441,13 +439,34 @@ def _stops(step: ast.stmt) -> bool:
     return not isinstance(step, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Pass, ast.AugAssign))
 
 
+def _invalidated(node: ast.AST) -> tuple[str, str] | None:
+    """Do not credit a lookup on an explicitly cleared mapping or removed key."""
+    match node:
+        case ast.Call(
+            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "clear" | "popitem"), _, _
+        ):
+            return attr, ""
+        case ast.Call(
+            ast.Attribute(ast.Attribute(ast.Name("self"), attr), "pop"), [key, *_], _
+        ) | ast.Subscript(ast.Attribute(ast.Name("self"), attr), key, ast.Del()):
+            return attr, _literal(key).lower()
+        case ast.Assign([ast.Attribute(ast.Name("self"), attr)], value) | ast.AnnAssign(
+            ast.Attribute(ast.Name("self"), attr), _, value
+        ):
+            if isinstance(value, ast.Constant | ast.Dict | ast.List | ast.Tuple) or (
+                isinstance(value, ast.Call) and not value.args and not value.keywords
+            ):
+                return attr, ""
+    return None
+
+
 class _Lookup(NamedTuple):
     name: str = ""
     key: str = ""
 
 
 def _assigned_calls(
-    body: list[ast.stmt], missing: str = ""
+    body: list[ast.stmt], cleared: dict[tuple[str, str], int], missing: str = ""
 ) -> Iterator[tuple[ast.Call, str, _Lookup]]:
     """Only use a lookup immediately preceding an assignment in the same block."""
     lookup = _Lookup()
@@ -458,7 +477,7 @@ def _assigned_calls(
             case ast.If(ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)]), yes, _) if (
                 not missing
             ):
-                yield from _assigned_calls(yes, name)
+                yield from _assigned_calls(yes, cleared, name)
         if _stops(step) or (
             isinstance(step, ast.If)
             and any(isinstance(n, (ast.Return, ast.Raise)) for n in ast.walk(step))
@@ -467,11 +486,16 @@ def _assigned_calls(
         dest, value = _assigned(step)
         match value:
             case ast.Call(
-                ast.Attribute(ast.Attribute(ast.Name("self"), _), "get"),
+                ast.Attribute(ast.Attribute(ast.Name("self"), source), "get"),
                 [ast.Constant(str(key))],
                 [],
             ) if key and key.isascii():
-                lookup = _Lookup(dest, key.lower())
+                field = key.lower()
+                unavailable = any(
+                    cleared.get((source, part), step.lineno + 1) <= step.lineno
+                    for part in ("", field)
+                )
+                lookup = _Lookup() if unavailable else _Lookup(dest, field)
             case _:
                 lookup = _Lookup()
 
@@ -488,7 +512,11 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
     calls: dict[tuple[str, str], ast.Call | None] = {}
     parameters = frozenset(a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs))
     attribute_writes: dict[str, int] = {}
+    cleared: dict[tuple[str, str], int] = {}
     for node in ast.walk(fn):
+        if fn.name == "__init__" and (invalid := _invalidated(node)):
+            line = getattr(node, "lineno", 0)
+            cleared[invalid] = min(cleared.get(invalid, line), line)
         if (
             isinstance(node, ast.Attribute)
             and not isinstance(node.ctx, ast.Load)
@@ -523,7 +551,7 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
         calls[key] = None if key in calls else node
     forwarded = {}
     if fn.name == "__init__":
-        for call, missing, lookup in _assigned_calls(_body(fn)):
+        for call, missing, lookup in _assigned_calls(_body(fn), cleared):
             if receiver := _name(call.func):
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
