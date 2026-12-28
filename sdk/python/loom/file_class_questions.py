@@ -48,6 +48,19 @@ _EXTRA = re.compile(
 )
 
 
+def reinserts(node: Node) -> bool:
+    """Check that the method puts a popped value back at the same mapping key."""
+    if node.end_byte - node.start_byte > 512:
+        return False
+    return bool(
+        re.fullmatch(
+            rb"([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\[\s*([a-zA-Z_]\w*)\s*\]\s*=\s*"
+            rb"\1\.pop\(\s*\2\s*\)",
+            node.text or b"",
+        )
+    )
+
+
 def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
     """A decision can select a call or a literal option on the first line of its branch."""
     block = node.child_by_field_name("consequence")
@@ -80,7 +93,7 @@ def guarded_action(node: Node, words: Callable[[str], frozenset[bytes]]) -> froz
     ):
         match = re.fullmatch(rb"""['"]([a-z_]+)['"]""", field.text or b"")
         if match:
-            return words(match[1].decode())
+            return words(leading(match[1].decode()))
     return frozenset()
 
 
@@ -136,7 +149,7 @@ class Question(NamedTuple):
                 movement
                 and set(terms(movement[1])) & identifiers
                 and verb in identifiers
-                and set(terms("pop")) & method.verbs
+                and method.reinserts
             ):
                 return True
             if refers and len(observed & identifiers) >= 2:

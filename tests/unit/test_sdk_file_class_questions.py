@@ -181,7 +181,7 @@ def test_the_condition_and_operation_have_to_agree() -> None:
     assert local and not local.shortlist(q, expected_commit=_COMMIT)
 
 
-@pytest.mark.parametrize("key", ["round", "label"])
+@pytest.mark.parametrize("key", ["round", "label", "skip_rounding", "last_round"])
 def test_a_default_option_can_name_the_action(key: str) -> None:
     service = _SERVICE.replace("pending", "retail").replace(
         "return self.store(charge.amount)", f"charge.options.setdefault('{key}', 1)"
@@ -300,3 +300,30 @@ def test_an_implicit_option_keeps_the_condition(article: str) -> None:
     local = c.with_sources(files, expected_commit=_COMMIT)
     q = f"Where does TaxService decide to round the charge in retail mode when I leave rounding at {article} default? {_REPORT}"
     assert local and local.shortlist(q, expected_commit=_COMMIT) == (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "statement,accepted",
+    [
+        ("self.items[entry] = self.items.pop(entry)", True),
+        ("entry = self.moves.pop()", False),
+        ("self.items[entry] = self.removed.pop(entry)", False),
+        ("self.items[entry] = self.items.pop(other)", False),
+        ("self.items[entry] = self.items.pop(entry, None)", False),
+    ],
+)
+def test_moving_entries_requires_a_write_back_to_the_same_key(
+    statement: str, accepted: bool
+) -> None:
+    source = f"""class MoveStack:
+    def undo(self):
+        for entry in self.moves:
+            {statement}
+        return entry
+"""
+    files = {**_FILES, _PAIR[1]: source}
+    c = _catalog(_listing(files))
+    local = c.with_sources(files, expected_commit=_COMMIT)
+    query = "Where does MoveStack move older entries behind the newer one? My OrderPage returns a receipt."
+    assert local
+    assert local.shortlist(query, expected_commit=_COMMIT) == ((_PAIR[1],) if accepted else ())
