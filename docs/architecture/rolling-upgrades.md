@@ -25777,7 +25777,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_source_sync.py` check the gate, and the mixed-version gate
       does not check this rule.
 
-1033. **A report sorts a set's documents by the first of several sets that holds each**
+1035. **A report sorts a set's documents by the first of several sets that holds each**
       (no migration; no wire field added; nothing stored). N's `insights.query` accepts
       a `multiIf(source_uri IN docs_<name>, '<label>', ..., '<label>') AS <alias>` field
       in a report over a document set. N-1's parser does not know the form and refuses
