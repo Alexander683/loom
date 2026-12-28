@@ -147,6 +147,13 @@ def test_the_guard_and_copy_must_use_the_same_input_and_key(old: str, new: str) 
     assert not _check(_REPORT, _SOURCE.replace(old, new))
 
 
+@pytest.mark.parametrize("head", ["function", "function*", "async function", "async function*"])
+def test_a_hoisted_function_can_replace_the_input_even_after_return(head: str) -> None:
+    body = f"return active\n  {head} handlers() {{ return 3 }}"
+    assert not _check(_REPORT, _SOURCE.replace("return active", body))
+    assert not _check(_REPORT, prefix=f"{head} collectHandlers() {{ return 3 }}\n")
+
+
 def test_match_requires_an_unshadowed_builtin_and_current_unique_declaration() -> None:
     assert not _check(_REPORT, prefix="const Object = replacement\n")
     assert not _check(_REPORT, prefix="import { Object } from './alternate'\n")
@@ -356,6 +363,8 @@ def test_a_returned_function_can_read_the_filtered_values_by_key() -> None:
   }""",
     )
     assert _check(_INCLUDED, source) == (_PATH,)
+    for declaration in ("function i() {}", "function* i() {}", "const i = 0", "class i {}"):
+        assert not _check(_REPORT, source.replace("handle()", declaration + "; handle()"))
     for change in (
         "filtered.splice(0)",
         'filtered["splice"](0)',

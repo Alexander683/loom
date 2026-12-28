@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     _Write = Literal["binding", "property"] | None
 
+_FUNCTIONS = frozenset({"function_declaration", "generator_function_declaration"})
 _VALUE = r"(?:a (?:number|string|boolean|(?:plain|configuration|settings|data) object)|an object)"
 _OBJECT = r"(?:the|an) object (?:I|we) (?:passed to|supplied to|gave)"
 _NAME = r"([a-z][a-zA-Z]+)"
@@ -190,7 +191,7 @@ def filter_owners(root: Node) -> frozenset[str]:
             module = True
         if item.type == "export_statement":
             item = item.child_by_field_name("declaration") or item
-        if item.type == "function_declaration":
+        if item.type in _FUNCTIONS:
             owners[_child(item, "name")] += 1
     for node, writing in _uses([root]):
         if not module:
@@ -198,7 +199,7 @@ def filter_owners(root: Node) -> frozenset[str]:
             # function to the surrounding scope under legacy semantics.
             if node.type == "this":
                 return frozenset()
-            if node.type == "function_declaration" and node.parent != root:
+            if node.type in _FUNCTIONS and node.parent != root:
                 owners.pop(_child(node, "name"), None)
         if node.type in (
             "identifier",
@@ -417,6 +418,11 @@ def _handoff(tail: list[Node], result: str, source: str, keys: str) -> bool:
             continue
         if not _falls_through(consumer[:i], set(captured)):
             return False
+        # A declaration later in the body can hide the loop counter before
+        # the very first subscript, including a block-scoped function.
+        scope = loop.child_by_field_name("body")
+        if not scope or _shadowed(scope, {pair[0]}):
+            return False
         body = _steps(loop)
         if (
             len(body) > 1
@@ -478,7 +484,7 @@ def filter_key(fn: Node, name: str, owners: Callable[[Node], frozenset[str]]) ->
         or parent.descendant_count > 65536
         or name not in owners(parent)
         or _shadowed(block, {"Object"})
-        or any(s.type == "function_declaration" and _child(s, "name") in names for s in steps)
+        or any(s.type in _FUNCTIONS and _child(s, "name") in names for s in steps)
     ):
         return None
     return _key(name, source)
