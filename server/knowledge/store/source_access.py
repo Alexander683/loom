@@ -335,21 +335,25 @@ async def group_member_lists(
     """The membership rows of the (mirror, source id, group) `groups`: each with how many
     distinct members it holds (`n`, each compared with its spaces trimmed and lower-cased)
     and, only when that is at most `most`, those members (`members`; [] past it), so a
-    group larger than a binding admits never leaves the store. For a binding's dry run."""
+    group larger than a binding admits never leaves the store. One decision statement, for
+    a binding's dry run and the read-time check of a group audience
+    (`audience_admission.bind`), whose members decide what it reads."""
     wanted = sorted(set(groups))
     if not wanted:
         return []
-    return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
-        "if(n <= {most:UInt32}, listed, []) AS members FROM ("
-        "SELECT namespace, source_id, `group`, read_at, deleted, "
-        "arrayDistinct(arrayFilter(m -> m != '', "
-        "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
-        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-        "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))}"
-        ") LIMIT {limit:UInt32}",
-        params={"org": org, "groups": wanted, "most": most, "limit": len(wanted)},
-    )
+    with decision_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
+            "if(n <= {most:UInt32}, listed, []) AS members FROM ("
+            "SELECT namespace, source_id, `group`, read_at, deleted, "
+            "arrayDistinct(arrayFilter(m -> m != '', "
+            "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
+            f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_id, `group`) IN "
+            "{groups:Array(Tuple(String, String, String))}"
+            ") LIMIT {limit:UInt32}",
+            params={"org": org, "groups": wanted, "most": most, "limit": len(wanted)},
+        )
 
 
 async def distinct_lists(
