@@ -120,7 +120,8 @@ async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue
 ) -> None:
     """A reader who goes on reading in an erased namespace or session, or as an erased user,
     records reads behind the step: counted, they would fail the erasure for as long.
-    One recorded in the erasure's own second is still its residue."""
+    One recorded in the erasure's own second is still its residue, and so is every item
+    read of a namespace, which serves no document once erased."""
     org = unique_org("runreads")
     asked = naive_utc_now().replace(microsecond=500_000) - timedelta(minutes=1)
     session = json.dumps({"namespace": "team", "session_id": "s1"})
@@ -135,6 +136,12 @@ async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue
         with recorded_scope(asked):
             for scope_type, value, kw in scopes:
                 assert await _residue(org, scope_type, value, **kw) == left, scope_type
+    late = {"first_read_at": asked + timedelta(seconds=1), "namespace": "r2", "session_id": "s2"}
+    await _seed(client, [{**row, **late, "kind": "item", "item": "doc-1"}])
+    with recorded_scope(asked):
+        assert await _residue(org, "namespace", "r2") == 1
+        value = json.dumps({"namespace": "team", "session_id": "s2"})
+        assert await _residue(org, "session", value) == 0
 
 
 async def test_each_erasure_step_leaves_none_of_its_scope(client: Any, raw: Any) -> None:

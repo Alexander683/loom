@@ -796,6 +796,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # the session, by the namespace its requests named as their own. A document's purge
     # deletes the reads of its address (`item`). A person erasure takes the reads that
     # name the person by an identifier that is no Loom user id, as it takes their receipts.
+    # Each scope counts up to the second the erasure was recorded in, since its readers go
+    # on adding rows, but for a namespace's item rows, which end with its documents.
     Substrate(
         "loom.run_reads",
         RUN_READ_READER_UP_TO,

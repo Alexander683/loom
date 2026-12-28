@@ -283,7 +283,7 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
     with exactly one name, the names together the listing. The topology's own refusals (two
     servers under one host name, several shards) come first, then what attach's own user
     lacks by its own `SHOW GRANTS FINAL` (this read needs READ ON REMOTE), before any read
-    through `clusterAllReplicas`."""
+    through `clusterAllReplicas`, then that read when ClickHouse denies it."""
     if refusals := topology.refusals():
         raise Refused(refusals)
     with query_tag(TAG):
@@ -299,9 +299,15 @@ async def host_names(ch: Any, topology: Topology) -> dict[str, str]:
         except Exception as e:  # only a refused read is judged here; the rest pass on
             if error_code(e) != _ACCESS_DENIED:
                 raise
-            # `SHOW GRANTS` prints a grant of a source's write half alone as it prints a
-            # read, so only this read tells them apart.
-            raise Refused([_unreadable(await _own_user(ch), e)]) from e
+            # The user's `SHOW GRANTS` passed, but it shows none of these causes.
+            reason = (
+                f"the first read of every host was denied ({error_line(e, limit=None)}); grant "
+                "it READ ON REMOTE and the runbook's other grants on every host, directly or "
+                "through a default role (SHOW GRANTS prints WRITE ON REMOTE alone as REMOTE "
+                "too), and let every host run the read as this user (an interserver secret, or "
+                "the cluster's user set to attach's)"
+            )
+            raise Refused([Refusal(f"user {await _own_user(ch)}", reason)]) from e
     where = f"cluster {topology.cluster}"
     refusals = []
     out: dict[str, str] = {}
@@ -376,16 +382,12 @@ async def own_refusals(
     except Exception as e:  # only a refused read is judged here; the rest pass to the caller
         if error_code(e) != _ACCESS_DENIED:
             raise
-        return [_unreadable(own, e)], {}
+        reason = (
+            f"attach's own user cannot read what the checks read ({error_line(e)}); a grant "
+            "held only through a role that is not a default role does not reach its sessions"
+        )
+        return [Refusal(f"user {own}", reason)], {}
     return out, per_user
-
-
-def _unreadable(own: str, denied: Exception) -> Refusal:
-    return Refusal(
-        f"user {own}",
-        f"attach's own user cannot read what the checks read ({error_line(denied)}); a grant "
-        "held only through a role that is not a default role does not reach its sessions",
-    )
 
 
 async def _row_policies(

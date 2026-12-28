@@ -133,7 +133,8 @@ async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reader who goes on reading in an erased scope records reads, and item reads,
-    behind the step; one recorded in the erasure's own second is still its residue."""
+    behind the step; one recorded in the erasure's own second is still its residue, and so
+    is every item read of a namespace, which serves no document once erased."""
     asked = datetime(2030, 1, 1, 12, 0, 0, 500_000, tzinfo=UTC)
     scopes = [
         ("namespace", "r1"),
@@ -151,7 +152,8 @@ async def test_a_read_recorded_after_an_erasure_was_asked_for_is_not_its_residue
             with recorded_scope(asked):
                 for scope_type, value in scopes:
                     counts = await steps_pg.pg_residue("acme", scope_type, value)
-                    assert [counts[f"pg:{t}"] for t in tables] == [left, left], scope_type
+                    items = 1 if scope_type == "namespace" else left
+                    assert [counts[f"pg:{t}"] for t in tables] == [left, items], scope_type
 
 
 async def test_the_erasure_steps_leave_none_of_their_scope(monkeypatch: pytest.MonkeyPatch) -> None:
