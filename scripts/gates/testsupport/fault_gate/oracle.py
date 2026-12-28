@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
 SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
@@ -201,6 +202,13 @@ class Erasure:
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
 
+    def open(self) -> bool:
+        """Whether the saga may still complete: under way, or failed at a step and not yet
+        abandoned, which the erasure_recovery worker resumes."""
+        return self.state == "in_progress" or (
+            self.state == "failed" and not self.failure_reason.startswith(ABANDONED_REASON_PREFIX)
+        )
+
     def namespaces(self) -> tuple[str, ...]:
         if self.scope_type == "namespace":
             return (self.value,)
@@ -301,6 +309,9 @@ class Snapshot:
     ch_heads: list[dict[Ident, tuple[str, int, bool]]] = field(default_factory=list)
     # Per replica: key -> (version, embedding_dim).
     ch_embeddings: list[dict[Ident, tuple[int, int]]] = field(default_factory=list)
+    # Key -> the version of the entity extractor's rewrite of its head -> the version of the
+    # same text it rewrote.
+    extracted: dict[Ident, dict[int, int]] = field(default_factory=dict)
     pg_docs: dict[tuple[str, str, str], int] = field(default_factory=dict)
     ch_docs: list[dict[tuple[str, str, str], int]] = field(default_factory=list)
     mirror_mismatches: list[str] = field(default_factory=list)
@@ -400,7 +411,8 @@ def invariant_1(
             by_ident[w.ident()].append(w)
     heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
-        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
+        extracted = snapshot.extracted.get(ident, {})
+        _memory_key(ident, ws, readback, heads.get(ident), extracted, erasures, deleted, report)
     _elsewhere(writes, readback, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
@@ -416,6 +428,7 @@ def _memory_key(
     ws: list[Write],
     readback: Mapping[Ident, ReadBack],
     head: tuple[str, int, bool] | None,
+    extracted: Mapping[int, int],
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
@@ -448,7 +461,13 @@ def _memory_key(
         report.add("I1", request_ref(last), f"acknowledged write {at} missing")
     elif not last.pending() and rb.version < last.version:
         report.add("I1", request_ref(last), f"version gone back: {rb.version} < {last.version}")
-    elif not last.pending() and rb.version > last.version:
+    elif (
+        not last.pending()
+        and rb.version > last.version
+        # The entity extractor stores its entities as a new version of the text it read. One
+        # over any other version leaves that version unexplained.
+        and extracted.get(rb.version) != last.version
+    ):
         report.add("I1", request_ref(last), f"unexplained later version {rb.version}")
     elif last.sentinel and last.sentinel not in rb.sentinels:
         report.add("I1", request_ref(last), "the stored version does not hold its text")

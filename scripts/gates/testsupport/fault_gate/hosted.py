@@ -883,7 +883,7 @@ class HostedRunner(Runner):
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
-        while pending := [e for e in self.wl.ledger.erasures if e.state == "in_progress"]:
+        while pending := [e for e in self.wl.ledger.erasures if e.open()]:
             if time.monotonic() > end:
                 raise GateError(f"F4 not done: {len(pending)} erasures open")
             await asyncio.sleep(15)

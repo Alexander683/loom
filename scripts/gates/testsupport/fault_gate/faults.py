@@ -630,7 +630,7 @@ class Runner:
         d = self._replicated()
         end = time.monotonic() + 3000
         while True:
-            pending = [e for e in self.wl.ledger.erasures if e.state == "in_progress"]
+            pending = [e for e in self.wl.ledger.erasures if e.open()]
             step = await self.blocking(d.org_deletion_step, org)
             owed = await self.blocking(d.retirements_owed)
             [(passes,)] = await self.blocking(
@@ -712,6 +712,7 @@ class Runner:
                     "org": e.org,
                     "value": e.value,
                     "contended": e.contended,
+                    "t_send": e.t_send,
                 }
                 for e in wl.ledger.erasures
             ],

@@ -6,14 +6,17 @@ in place of the two stores' reconciliation, the replicas against each other."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from scripts.gates.fault_gate import plant_writes
+from scripts.gates.testsupport.fault_gate import child
 from scripts.gates.testsupport.fault_gate.oracle import (
     Erasure,
     Find,
@@ -33,6 +36,9 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     settle,
     unfound,
 )
+from server.erasure.app import saga_steps
+from server.erasure.store import census, mutations
+from tests.integration import _stores
 
 A = "fg-a"
 NS = "ns-1"
@@ -212,6 +218,41 @@ def test_an_open_write_read_back_below_the_last_writes_version_landed_first(
     _passes(world)
     world.stored(slow, version=10_000_000_000)
     _fails(world, "I1", "request 4")
+
+
+def test_only_the_extractors_rewrite_of_the_last_version_explains_a_later_one() -> None:
+    """The entity extractor stores its entities as a new version of the text. A version over
+    any other one, such as a write applied twice and then rewritten, stays unexplained."""
+    world = _world()
+    last = _set(3, "k-3", version=300)
+    world.writes.append(last)
+    world.stored(last, version=500)
+    world.head(last.ident(), (last.memory_id, 500, False))
+    for replica in range(2):
+        world.snapshot.ch_embeddings[replica][last.ident()] = (500, 1024)
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 400}
+    _fails(world, "I1", "request 3")
+    world.snapshot.extracted[last.ident()] = {500: 300}
+    _passes(world)
+    world.readback[last.ident()] = replace(world.readback[last.ident()], sentinels=())
+    _fails(world, "I1", "request 3")
+
+
+def test_the_extractors_rewrites_are_the_first_marked_versions_of_a_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write of the same text over a marked version keeps the mark, and one of another
+    text may carry it over: neither is a rewrite."""
+    history = [(1, "x", 0), (2, "x", 1), (3, "x", 1), (4, "y", 1), (5, "z", 0), (6, "z", 1)]
+    client = SimpleNamespace(
+        query=lambda sql, parameters: SimpleNamespace(result_rows=[(*_ident("k-1"), history)]),
+        close=lambda: None,
+    )
+    monkeypatch.setattr(child, "_ch", lambda port: client)
+    assert child._extracted(0, [A]) == {_ident("k-1"): {2: 1, 6: 5}}
+    snap = Snapshot(extracted=child._extracted(0, [A]))
+    assert child.load(json.loads(json.dumps(child.dump(snap)))).extracted == snap.extracted
 
 
 def test_an_open_delete_explains_a_key_tombstoned_after_the_last_version() -> None:
@@ -841,3 +882,74 @@ def test_a_rung_fails_a_judged_key_missing_and_passes_one_it_does_not_judge() ->
     assert report().notes == ["read by key: fg-a/ns-1"]
     del world.readback[world.writes[0].ident()]
     assert any(v.invariant == "I1" and "k-1" in v.ref for v in report().violations)
+
+
+class _ScannedTable:
+    """One table's column list and its one row, a String the client gives as its hex when it
+    is not UTF-8, or as bytes when the query asks for them."""
+
+    def __init__(self, row: bytes) -> None:
+        self.row = row
+
+    def query(self, sql: str, parameters: Any = None) -> SimpleNamespace:
+        kinds = [("org", "String"), ("df_state", "AggregateFunction(anyLast, String)")]
+        return SimpleNamespace(result_rows=kinds)
+
+    @contextmanager
+    def query_row_block_stream(
+        self, sql: str, parameters: Any = None, query_formats: Any = None
+    ) -> Iterator[Any]:
+        as_bytes = (query_formats or {}).get("String") == "bytes"
+        rows = [] if "memory_embeddings" in sql else [(self.row if as_bytes else self.row.hex(),)]
+        yield iter([rows])
+
+    def close(self) -> None:
+        pass
+
+
+def test_a_row_with_an_aggregate_state_is_scanned_for_sentinels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A state's bytes are not UTF-8: the scan reads the row's JSON all the same, and names
+    a sentinel inside the state."""
+    row = b'{"org":"fg-a","df_state":"\xa0\x99fg:fg-a:7 text\xe2"}'
+    monkeypatch.setattr(child, "_ch", lambda port: _ScannedTable(row))
+    monkeypatch.setattr(census, "content_tables", lambda: {"loom.memory_term_freq"})
+    scan = child.Scan({"orgs": ["fg-a"], "watched": ["fg:fg-a:7"]})
+    child._ch_scan(0, 1, scan)
+    assert [(f.store, f.table, f.sentinel, f.row) for f in scan.snap.finds] == [
+        ("ch1", "loom.memory_term_freq", "fg:fg-a:7", {"org": "fg-a"})
+    ]
+
+
+async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under every spelling of the user, which the census refuses to go without, and up to
+    the request: the readers go on asking for an erased name."""
+
+    async def spellings(org: str, scope_type: str, value: object) -> list[str]:
+        return [f"{value}", f"{value}@example.com"]
+
+    async def contact_keys(org: str, scope_type: str, value: object) -> list[str]:
+        return ["person-key"]
+
+    async def residue(*scope: str, **kw: Any) -> dict[str, int]:
+        given.append((scope, kw["spellings"], kw["contact_keys"], mutations.recorded().timestamp()))
+        return {"loom.memory": 2, "loom.events": 0}
+
+    @asynccontextmanager
+    async def no_stores() -> AsyncIterator[None]:
+        yield None
+
+    given: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(saga_steps, "census_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "census_contact_keys", contact_keys)
+    monkeypatch.setattr(census, "residue_census", residue)
+    monkeypatch.setattr(_stores, "stores", no_stores)
+    quiet = {"id": 4, "org": A, "scope_type": "user_id", "value": "q-f1a-u", "t_send": 1e9}
+    scan = child.Scan({"orgs": [A], "watched": [], "erasures": [quiet]})
+    await child._residue(scan)
+    scope = (A, "user_id", "q-f1a-u")
+    assert given == [(scope, ["q-f1a-u", "q-f1a-u@example.com"], ["person-key"], 1e9)]
+    assert scan.snap.residue == {"4": {"loom.memory": 2}}

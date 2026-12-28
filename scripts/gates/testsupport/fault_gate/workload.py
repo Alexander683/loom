@@ -656,9 +656,9 @@ class Workload:
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
         """Poll erasure.status (finding the saga in erasure.list by its reference when the
-        request's answer was lost) until it completes, fails for good, or `until` passes."""
+        request's answer was lost) until it completes, is abandoned, or `until` passes."""
         end = time.monotonic() + until
-        while e.state == "in_progress" and time.monotonic() < end:
+        while e.open() and time.monotonic() < end:
             await asyncio.sleep(2.0)
             if not e.ref:
                 e.ref = str((await self.listed(e, server)).get("erasure_id") or "")
