@@ -346,10 +346,15 @@ The gate decides the audience after the caller, in every form it takes
 caller reads and the audience does not is refused in the words of a namespace that does
 not exist, and a read over many namespaces drops it. `live.query` names a namespace in
 each call's address rather than in a field and checks each against the caller and the
-audience (`LiveReach.admits`): a call to an operation in a namespace the audience does
-not read answers `not_found`, as an operation that does not exist does, and runs nothing.
-So does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`):
-the audience reads as a viewer and is no subject, whatever the caller holds. A live
+audience (`LiveReach.admits`): a call in a namespace the caller reads and the audience
+does not answers `skipped` with reason `audience`, names no source, reads no registration
+and runs nothing, so its coverage leg tells the asker that the audience withheld live
+evidence, as the other reads' coverage does. The gate notes such a namespace only after
+the caller's own check passed (`LiveReach.cut_for_audience`), and the caller reads it, so
+the skip tells the caller nothing it could not read. A call in a namespace the caller
+cannot read answers `not_found`, as an operation that does not exist does. So does an
+operation its spec keeps to a role or a subject (`LiveReach.audience_admits`): the
+audience reads as a viewer and is no subject, whatever the caller holds. A live
 source's rows carry no user, so a token pinned to one user is refused `live.query`, while
 a read for an audience, which serves the rows of no one user, is served
 (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
