@@ -2888,3 +2888,177 @@ def test_a_word_from_a_comment_or_the_guard_name_does_not_identify_a_caller(acto
             deferred=deferred,
         )
         assert not view.shortlist(query, expected_commit=_COMMIT)
+
+
+_NAMED_REQUEST = (
+    "For delivery, locate the scheduler’s pending invoice sweep "
+    "and the queue checkpoint that raises ClosedQueue on failed writes."
+)
+_NAMED_FILES = {
+    "src/queue.py": (
+        "class ClosedQueue(Exception):\n"
+        "    pass\n\n"
+        "def queue_checkpoint(failed_writes):\n"
+        "    if failed_writes:\n"
+        "        raise ClosedQueue()\n"
+    ),
+    "src/records.py": "class Store:\n    def load(self): return []\n",
+    "src/jobs.py": (
+        "class Scheduler:\n"
+        "    def pending_invoice_sweep(self, delivery):\n"
+        "        return delivery.pending_invoices()\n"
+    ),
+}
+
+
+def _named_preview(sources: dict[str, str]) -> tuple[FileCatalog, dict[str, Any]]:
+    rows = []
+    preview = _preview(tuple(_NAMED_FILES), sources=sources)
+    for path, text in sources.items():
+        name = text.split()[1].split("(")[0].removesuffix(":")
+        row = _row(path, text)
+        symbol = path[:-3].replace("/", ".") + "::" + name
+        row["declarations"][0].update(
+            name=name,
+            kind="class",
+            qualified_name=symbol,
+            end_line=len(text.split("\n\n")[0].splitlines()),
+        )
+        for hit in preview["results"]:
+            if hit["path"] == path:
+                hit.update(kind="class", symbol=symbol, end_line=row["declarations"][0]["end_line"])
+        rows.append(row)
+    catalog = from_files(
+        "org",
+        "code-a",
+        {
+            "files": rows,
+            "total": len(rows),
+            "truncated": False,
+            "as_of": {"status": "fresh", "commit": _COMMIT},
+        },
+    )
+    assert catalog is not None
+    return catalog, preview
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_two_independent_operations_can_lead_to_the_first_and_third_files(
+    deferred: bool,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    sources = dict(_NAMED_FILES)
+    catalog, preview = _named_preview(sources)
+    read = Mock(return_value=sources)
+    local = (
+        catalog.defer_sources(read, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(sources, expected_commit=_COMMIT)
+    )
+    assert local is not None
+    assert not local.shortlist(_NAMED_REQUEST, expected_commit=_COMMIT)
+    read.assert_not_called()
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    result = await CodeClient(agent).file_selection(
+        _NAMED_REQUEST, namespace="code-a", sources=local
+    )
+    assert result.shortlist == ("src/jobs.py", "src/queue.py")
+    assert result.preview is preview
+    assert [hit["path"] for hit in preview["results"]] == list(sources)
+    assert agent.transport.post.await_count == 1
+    if deferred:
+        read.assert_called_once_with(_COMMIT, catalog.source_paths)
+    assert catalog.source_paths_for(_NAMED_REQUEST, expected_commit=_COMMIT) == catalog.source_paths
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "third task",
+        "excluded",
+        "other project",
+        "other commit",
+        "old index",
+        "text only",
+        "moved declaration",
+        "unknown member",
+        "unlisted file",
+        "ambiguous type",
+        "wrong case",
+        "same file",
+        "asks for tests",
+        "ambiguous subject",
+        "alternative",
+        "repeated word",
+    ],
+)
+async def test_unconfirmed_named_roles_do_not_open_the_checkout(problem: str) -> None:
+    from unittest.mock import Mock
+
+    sources = dict(_NAMED_FILES)
+    query = _NAMED_REQUEST
+    org = "org"
+    if problem == "ambiguous type":
+        sources["src/rival.py"] = "class Scheduler:\n    pass\n"
+    catalog, preview = _named_preview(sources)
+    first, _, third = preview["results"]
+    if problem == "third task":
+        query += " Show the receipts too."
+    elif problem == "excluded":
+        query = query.replace("pending", "excluded tests for pending")
+    elif problem == "other project":
+        org = "another"
+    elif problem == "other commit":
+        preview["as_of"]["commit"] = "b" * 40
+        for row in preview["results"]:
+            row["next"] = "code.read expected_commit=" + "b" * 40
+    elif problem == "old index":
+        preview["as_of"]["status"] = "stale"
+    elif problem == "text only":
+        third["via"] = "lexical"
+    elif problem == "moved declaration":
+        third["end_line"] += 1
+    elif problem == "unknown member":
+        third["symbol"] += "::unknown"
+    elif problem == "unlisted file":
+        first["path"] = "src/rival.py"
+    elif problem == "wrong case":
+        query = query.replace("ClosedQueue", "Closedqueue")
+    elif problem == "same file":
+        query = query.replace("ClosedQueue", "Scheduler")
+    elif problem == "asks for tests":
+        query = query.replace("pending", "tests of pending")
+    elif problem == "ambiguous subject":
+        query = query.replace("pending", "Store pending")
+    elif problem == "alternative":
+        query = query.replace("invoice", "invoice or address")
+    elif problem == "repeated word":
+        query = query.replace("pending invoice sweep", "scheduler scheduler")
+    read = Mock(side_effect=AssertionError("unnecessary checkout read"))
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert not await local._check_preview(query, org, "code-a", preview)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["competing passage", "missing operation", "reversed evidence"])
+def test_names_alone_do_not_resolve_a_two_part_request(reason: str) -> None:
+    sources = dict(_NAMED_FILES)
+    if reason == "competing passage":
+        sources["src/rival.py"] = sources["src/jobs.py"].replace("Scheduler", "Calendar")
+    elif reason == "missing operation":
+        sources["src/jobs.py"] = "class Scheduler:\n    pass\n"
+    else:
+        left, right = "src/jobs.py", "src/queue.py"
+        sources[left], sources[right] = (
+            sources[right].replace("ClosedQueue", "Scheduler"),
+            sources[left].replace("Scheduler", "ClosedQueue"),
+        )
+    catalog, preview = _named_preview(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local._check_preview(_NAMED_REQUEST, "org", "code-a", preview)

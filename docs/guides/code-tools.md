@@ -315,10 +315,19 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest files for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+A request such as “Locate the scheduler’s pending invoice sweep and the
+queue checkpoint that raises ClosedQueue on failed writes” can name
+two different classes. When each class has one declaration, the SDK
+checks the two operations separately against the checkout. Both files
+must appear in the live preview and lead the local ranking together.
+The suggested paths follow the request order, so the first and third
+preview results can form a pair. The preview keeps its original order.
+This identifies files to inspect and does not prove a call between them.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does

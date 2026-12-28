@@ -817,7 +817,7 @@ def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
         return True
-    return _can_use_local(query, paths, catalog)
+    return _named_roles(catalog, query) is not None or _can_use_local(query, paths, catalog)
 
 
 def source_paths(modules: tuple[Topic, ...]) -> tuple[str, ...]:
@@ -1183,6 +1183,52 @@ class _Pair(NamedTuple):
     paths: tuple[str, ...]
     stages: tuple[set[bytes], set[bytes]]
     anchors: set[str]
+    roles: tuple[str, str] | None = None
+
+
+def _named_roles(catalog: FileCatalog, query: str) -> _Pair | None:
+    """Two requested operations, each naming a different class in the listing."""
+    if len(query) > 256 or query.lower().count(" and ") != 1 or _EXCLUSION.search(query):
+        return None
+    text = query.replace("’", "'")
+    split = re.fullmatch(
+        r"(?:[Ff]or [a-z -]+, )?(?i:find|locate|identify|show) (?:me )?"
+        r"the ([A-Za-z '-]+) and the ([A-Za-z '-]+)[.?]?",
+        text,
+    )
+    if not split or not _SKIP.isdisjoint(re.findall("[a-z]+", text.lower())):
+        return None
+    left, right = split[1], split[2]
+    paths = []
+    anchors = set()
+    for role in (left, right):
+        if (
+            _REQUEST.search(role)
+            or _DEFINITION.search(role)
+            or re.search(r"\b(?:or|and|plus|while|but|either|versus|excluding)\b", role, re.I)
+        ):
+            return None
+        # A possessive can use a class name in lower case. Other prose is not an owner.
+        names = re.findall(r"\b([A-Z][A-Za-z]+|[a-z]+(?='s\b))\b", role)
+        if len(names) != 1:
+            return None
+        name = names[0]
+        owners = [
+            d for k, rows in catalog._owners.items() if k.lower() == name.lower() for d in rows
+        ]
+        if len(owners) != 1 or owners[0].kind != "class":
+            return None
+        owner = owners[0]
+        if owner.name != name and not (name.islower() and owner.name == name.capitalize()):
+            return None
+        anchors.add(owner.name)
+        paths.append(owner.path)
+    stages = set(_terms(left)), set(_terms(right))
+    if paths[0] == paths[1] or min(map(len, stages)) < 3 or not _locations(query, tuple(paths)):
+        return None
+    # Count the topic once, where it appears. Repeating it would give the two
+    # operations a shared search phrase that the second did not ask for.
+    return _Pair(tuple(paths), stages, anchors, (text[: split.end(1)], right))
 
 
 _FILENAME = re.compile(
@@ -1242,18 +1288,41 @@ def _pair_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
+    if org != catalog.org or namespace != catalog.namespace:
+        return None
+    stages = _stage_terms(query)
+    named = _named_roles(catalog, query) if not stages else None
+    if not stages and not named:
         return None
     files = _checked_files(namespace, preview)
     if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
         return None
-    paths = _locations(query, tuple(files)[:2])
+    paths = named.paths if named else _locations(query, tuple(files)[:2])
     if not paths:
         return None
     if any(row.get("via") != "both" for row in preview["results"] if row["path"] in paths):
         return None
     if files.keys() - {module.path for module in catalog._modules}:
         return None
+    if named:
+        if not set(paths).issubset(files) or next(iter(files)) not in paths:
+            return None
+        # The hit can name a method of another class in the same file. It
+        # must still be a declaration in this snapshot at this location.
+        for row in preview["results"]:
+            if row["path"] not in paths:
+                continue
+            leaf = row["symbol"].rsplit("::", 1)[-1]
+            if not any(
+                d.path == row["path"]
+                and d.qualified == row["symbol"]
+                and d.start == row["start_line"]
+                and d.end == row["end_line"]
+                for d in catalog._owners.get(leaf, ())
+            ):
+                return None
+        return named
+    assert stages is not None
     if context := _filename_context(catalog, query, paths):
         query, stages = context
     anchors = set(_ordered_anchors(query))
@@ -1694,13 +1763,31 @@ class SourceCatalog:
     def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
-        paths, stages, anchors = request
+        paths, stages, anchors, roles = request
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
         pair = ranked[0].doc, ranked[1].doc
         if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
             return ()
+        if roles:
+            # An intervening hit can share the topic. Each operation must lead on
+            # its own, and together they must still beat every competing file.
+            if len(ranked) > 2 and ranked[1].score <= _LEAD * ranked[2].score:
+                return ()
+            # The declaration selected the candidate. Its spelling must not
+            # break a tie between two otherwise identical operations.
+            labels = {term for name in anchors for term in _terms(name)}
+            for role, path in zip(roles, paths, strict=True):
+                action = tuple(term for term in _terms(role) if term not in labels)
+                best, next_best, *_ = self._ranked(role)
+                if (
+                    best.doc.path != path
+                    or best.score <= _LEAD * next_best.score
+                    or len(set(action)) < 2
+                    or not self._supports_part(action, best.doc)
+                ):
+                    return ()
         for name in anchors:
             for part in name.split("."):
                 if _SPELLED.search(part) and all(
