@@ -18,6 +18,7 @@ from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
@@ -580,6 +581,7 @@ def test_the_journal_files() -> None:
         "467_observed_presenters.sql",
         "500_observed_listing.sql",
         "501_collection_wide_ack_gate.sql",
+        "506_audience_admission_gate.sql",
     ]
 
 
@@ -613,6 +615,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
+    assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

@@ -43,6 +43,7 @@ import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui
 import { CutList } from "./CutList";
 import { ExplainAccess } from "./ExplainAccess";
 import { Acknowledgement } from "./Acknowledgement";
+import { AudienceAdmission } from "./AudienceAdmission";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
@@ -85,8 +86,10 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * `letInButton`. The place's administrator, and a platform administrator, ask there why a
  * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
  * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`), and the source's environment tier with the override a namespace
- * admin recorded, whose reason the server shows them alone (`TierSetting`).
+ * are shown (`RecheckAge`), the bots enrolled on a per-item source with the team each
+ * answers (`AudienceAdmission`, whose list the server answers them alone), and the source's
+ * environment tier with the override a namespace admin recorded, whose reason the server
+ * shows them alone (`TierSetting`).
  */
 export function Access({
   org,
@@ -105,6 +108,7 @@ export function Access({
   onRecheckSaved,
   onTierSaved,
   onRenewed,
+  onAudienceSaved,
 }: {
   org: string;
   namespace: string;
@@ -130,6 +134,8 @@ export function Access({
   onTierSaved: () => void;
   /** The server stored a renewed acknowledgement. */
   onRenewed: () => void;
+  /** The server stored the source's audience admission. */
+  onAudienceSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -245,6 +251,15 @@ export function Access({
       </MetaList>
       {caller.admin && recheck != null && (
         <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
+      )}
+      {caller.admin && detail.audience_admission && (
+        <AudienceAdmission
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          enrolments={detail.audience_admission}
+          onSaved={onAudienceSaved}
+        />
       )}
       {caller.admin && (
         <TierSetting

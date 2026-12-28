@@ -22679,6 +22679,25 @@ in ClickHouse as before.
      `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
      gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
 
+931. **A source's audience admission** (`506_audience_admission_gate.sql`,
+     statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
+     item keeps, in its options, the bots a namespace admin enrolled on it and the group
+     audiences each is bound to (`audience_admission`), each binding naming a conversation
+     or `host_enforced` and an accountable person's login handle. N-1 reads none of it, and
+     its rewrite of a source holding its own credential builds the options from the fields
+     it knows and drops it, while a worker row keeps it in its history options and N-1's
+     re-sent assignment keeps those bytes. So N stores an enrolment only once every live
+     process reports the migration: before that, `knowledge.source.update` with a
+     non-empty `audience_admission`, its dry run included, answers 503 `OVERLOADED`
+     `rollout_incomplete` with a 30-second retry; `[]`, which clears them, does not wait.
+     N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
+     item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
+     than either build. A rollback leaves the key in place until an older build rewrites
+     the row; N reads it again on the next upgrade, and a value that does not read enrols
+     no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
+     migration and `tests/unit/test_audience_admission_update.py` that an enrolment waits
+     for the mark; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -247,15 +247,67 @@ def _admitting(
     asked: Iterable[_Group],
     reader: ReaderIdentity,
     at: datetime,
+    bound_s: int | None = None,
 ) -> dict[SourceKey, dict[str, datetime]]:
     """The groups that admit `reader`, by source, from the rows read once for every reader
     (`_group_rows`): a group whose row names one of their emails and was read within
-    `knowledge_source_acl_stale_seconds` of `at`, of a source whose over-cap row neither
-    names them nor every reader (`group_cap.admission`). A reader costs no statement."""
+    `bound_s` (by default `knowledge_source_acl_stale_seconds`) of `at`, of a source whose
+    over-cap row neither names them nor every reader (`group_cap.admission`). A reader
+    costs no statement."""
     mine = [{**row, "holds": not reader.emails.isdisjoint(row["named"])} for row in rows]
-    bound = int(settings.knowledge_source_acl_stale_seconds)
+    bound = int(settings.knowledge_source_acl_stale_seconds) if bound_s is None else bound_s
     judged = group_cap.admission(mine, requested=asked, bound_s=lambda _key: bound, now=at)
     return judged.admitting()
+
+
+async def lists_admitting(
+    org: str,
+    key: SourceKey,
+    lists: Sequence[AccessList],
+    people: Iterable[str],
+    *,
+    evidence: GroupEvidence,
+    bound_s: int,
+    identities: dict[str, ReaderIdentity | None],
+) -> list[frozenset[str]] | None:
+    """For each of `lists`, access lists of one source's copies (`key`: its mirror and
+    source id, `evidence` its group evidence declaration), which of `people` (subjects or
+    verified addresses) it admits, as a fetch of a copy under it admits a reader: by
+    owner, email, domain, or a group whose membership was read within `bound_s` (the
+    source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
+    over-cap row does not hold back. Every person and owner is resolved in one batch, and
+    `identities` holds those a caller resolved and takes those this resolves; the groups
+    are read once for every person. It decides a count only: nothing is served or
+    recorded. None when the evidence could not be read."""
+    wanted = list(dict.fromkeys(people))
+    if not lists or not wanted:
+        return [frozenset() for _ in lists]
+    try:
+        with ch.decision_reads(), ch.sequential_reads(), private_work():
+            named = sorted({a.owner for a in lists if a.owner})
+            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in identities]:
+                identities.update(await reader_identity.resolve_readers(org, asked_for))
+            emails = frozenset(e for p in wanted if (r := identities.get(p)) for e in r.emails)
+            triples = sorted({(*key, g) for a in lists for g in a.groups})
+            declared = {key: evidence} if evidence.org else {}
+            rows, asked = (
+                await source_access.org_groups(org, triples, declared, emails, named=True)
+                if triples and emails and bound_s > 0
+                else ([], [])
+            )
+    except Exception as e:  # noqa: BLE001 — unreadable evidence counts nothing: a preview
+        log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
+        return None
+    owners = {o: r.subject for o in named if (r := identities.get(o)) is not None}
+    at = source_access.now()
+    admitted: list[set[str]] = [set() for _ in lists]
+    for person in wanted:
+        reader = identities.get(person)
+        held = _admitting(rows, asked, reader, at, bound_s) if reader is not None else {}
+        for i, access in enumerate(lists):
+            if _admits_all([(access, key)], reader, held, owners):
+                admitted[i].add(person)
+    return [frozenset(a) for a in admitted]
 
 
 def _admits_all(
