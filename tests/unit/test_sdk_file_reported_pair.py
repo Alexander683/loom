@@ -377,10 +377,64 @@ async def test_a_compound_placeholder_cannot_justify_the_third_match(
     assert not await _select(_page(files, (b, c, a)), _QUERY, files)
 
 
-async def test_a_capitalized_subject_can_be_a_named_declaration() -> None:
+@pytest.mark.parametrize("name", ["Client", "the Client", "our Client"])
+async def test_a_capitalized_subject_can_be_a_named_declaration(name: str) -> None:
     files = _files("py")
     a, b, _ = files
     files[b] = "def Client(delivery):\n    return delivery.receipts()[0]"
     page = _page(files, (b, a))
-    query = "When delivery stalls, where does the service reject duplicate orders and where does Client choose delivery receipts?"
+    query = f"When delivery stalls, where does the service reject duplicate orders and where does {name} choose delivery receipts?"
     assert await _select(page, query, files) == (b, a)
+
+
+@pytest.mark.parametrize(
+    ("subject", "arg"),
+    [
+        ("does that service", "service"),
+        ("can the service", "service"),
+        ("does the application", "application"),
+        ("will our application", "application"),
+        ("should a worker", "worker"),
+    ],
+)
+async def test_a_subject_only_hit_cannot_supply_the_first_action(subject: str, arg: str) -> None:
+    files = _files("py")
+    _, b, c = files
+    files[c] = f"def nightly_invoice_reconciliation({arg}):\n    return render({arg})"
+    question = _QUERY.replace("does the service", subject)
+    assert not await _select(_page(files, (b, c)), question, files)
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [
+        "return NotImplemented",
+        "return builtins.NotImplemented",
+        "if orders: raise NotImplementedError",
+        "if orders: raise builtins.NotImplementedError()",
+    ],
+)
+async def test_an_explicit_python_placeholder_cannot_support_a_match(stub: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    files[a] = "def reject_duplicate_orders(orders):\n    " + stub
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+async def test_a_generic_subject_cannot_resolve_competing_implementations() -> None:
+    files = _files("py")
+    a, b, c = files
+    files[a] = "def reject_duplicate_orders(service):\n    service.reject()"
+    files["src/alternate.py"] = "def reject_duplicate_order(orders):\n    reject(orders)"
+    page = _page(files, (b, c, a))
+    assert not await _select(page, _QUERY, files)
+    assert not await _select(page, _QUERY.replace("the service", "it"), files)
+
+
+async def test_a_command_can_name_a_cross_cutting_operation_but_a_report_cannot() -> None:
+    files = _files("py")
+    a, b, _ = files
+    page = _page(files, (a, b))
+    ask = "Where is the order inspected and where does it store delivery receipts?"
+    assert await _select(page, "Find both ends of duplicate processing. " + ask, files) == (a, b)
+    assert not await _select(page, "The duplicate processing fails. " + ask, files)

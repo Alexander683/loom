@@ -51,7 +51,6 @@ from loom.file_intent import (
     _COMMAND,
     _SEPARATOR,
     _TEMPORAL,
-    LocationPair,
     Sentence,
     paired_locations,
     sentences,
@@ -499,14 +498,8 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
         return None
     # A report may repeat either operation. Count the words that
     # distinguish the requests before using the report for ranking.
-    if (
-        (pair := paired_locations(query))
-        and simple_report(pair.report)
-        and not _ordered_anchors(query)
-        and _action_words(pair.first)
-        and _action_words(pair.second)
-    ):
-        stages = pair.first, pair.second
+    if not _ordered_anchors(query) and (actions := _plain_actions(query)):
+        stages = actions
     left, right = (set(_terms(stage)) for stage in stages)
     # Each file must support two terms and add something to the other stage.
     if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
@@ -1295,24 +1288,46 @@ def _filename_context(
 
 
 _ACTOR = re.compile(
-    r"where does (it|(?:(?:the|an?|our|my|their|this|your) )?"
-    r"(?:service|app|server|client|system|program)) (.+)",
+    r"where (does|can|could|would|will|should|may|might|must|did|do) "
+    r"(?:(?:the|an?|our|my|their|this|that|your) )?([a-z]+) (.+)",
     re.I,
 )
+_GENERIC_SUBJECTS = frozenset("it service app server client system program".split())
 
 
-def _action_words(clause: str, *, catalog: FileCatalog | None = None) -> tuple[bytes, ...]:
-    # Even a short or hyphenated operation needs independent evidence
-    # when it cannot qualify for an exact function name match.
+def _plain_actions(query: str) -> tuple[str, str] | None:
+    """Strip generic subjects before comparing exact names and ranking files."""
+    if not (pair := paired_locations(query)) or not simple_report(pair.report):
+        return None
+    actions: list[str] = []
+    for clause in (pair.first, pair.second):
+        match = _ACTOR.fullmatch(clause)
+        if (
+            not match
+            or match[1].lower() != "does"
+            or match[2] not in _GENERIC_SUBJECTS
+            or not re.fullmatch("[a-z ]+", match[3])
+        ):
+            return None
+        action = re.sub(r"\b(?:an?|the) ", "", match[3])
+        if len(set(_subject_terms(action))) < 2:
+            return None
+        actions.append(action)
+    return actions[0], actions[1]
+
+
+def _action_words(clause: str, catalog: FileCatalog) -> tuple[bytes, ...]:
+    # The ordinary pair check also handles short or hyphenated actions.
+    # Keep a bound name, including a subject like "the Client".
     if not (match := _ACTOR.fullmatch(" ".join(clause.split()))):
         return ()
-    words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[2])))
-    # In "where does Client choose", Client can be a declaration.
-    if catalog and match[1][0].isupper() and match[1] in catalog._owners:
+    if match[2][0].isupper() and match[2] in catalog._owners:
         return ()
-    if catalog is None and (not re.fullmatch("[a-z ]+", match[2]) or len(set(words)) < 2):
+    # A specific subject such as "finalization" can be evidence itself.
+    # Only demand a literal verb from a generic actor.
+    if match[2].lower() not in _GENERIC_SUBJECTS:
         return ()
-    return words
+    return tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[3])))
 
 
 def _substantive(node: Node, *, guarded: bool = False) -> bool:
@@ -1326,7 +1341,7 @@ def _substantive(node: Node, *, guarded: bool = False) -> bool:
             if (child := node.child_by_field_name(branch))
         )
     if node.type in ("throw_statement", "raise_statement"):
-        return guarded
+        return guarded and b"NotImplemented" not in (node.text or b"")
     value = next((n for n in node.named_children if not n.is_extra), None)
     if not value or node.type not in ("return_statement", "expression_statement"):
         return False
@@ -1337,7 +1352,7 @@ def _substantive(node: Node, *, guarded: bool = False) -> bool:
         "subscript",
         "expression_list",
     ):
-        return value.text != b"undefined"
+        return value.text != b"undefined" and b"NotImplemented" not in (value.text or b"")
     if value.type not in (
         "call",
         "call_expression",
@@ -1382,13 +1397,11 @@ def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
 
 
 def _reported_pair(
-    catalog: FileCatalog, question: LocationPair, rows: list[Any]
+    catalog: FileCatalog, actions: tuple[str, str], rows: list[Any]
 ) -> tuple[str, str] | None:
     """A report can displace an implementation from the first two hits."""
-    if not simple_report(question.report):
-        return None
-    left, right = _action_words(question.first), _action_words(question.second)
-    if not left or not right or left == right or not (parser := _available(catalog)):
+    left, right = (tuple(_subject_terms(action)) for action in actions)
+    if left == right or not (parser := _available(catalog)):
         return None
     by_action: dict[tuple[bytes, ...], str] = {}
     for row in rows:
@@ -1451,13 +1464,12 @@ def _pair_request(
         owners = catalog._matches(name)
         if ("." in name and not owners) or any(d.path not in paths for d in owners):
             return None
-    if not anchors and (pair := paired_locations(query)) and pair.report:
+    if not anchors and (actions := _plain_actions(query)):
         rows = [r for r in preview["results"] if r["path"] in files]
-        if ordered := _reported_pair(catalog, pair, rows):
+        if ordered := _reported_pair(catalog, actions, rows):
             live = tuple(p for p in files if p in ordered)
-            actions = (pair.first, pair.second) if ordered == live else (pair.second, pair.first)
             return _Pair(
-                live, (set(_terms(pair.first)), set(_terms(pair.second))), anchors, actions
+                live, stages, anchors, actions if ordered == live else (actions[1], actions[0])
             )
     return _Pair(paths, stages, anchors)
 
@@ -1876,6 +1888,7 @@ class SourceCatalog:
 
         # Keep a subject or identifier in the ranking. The first request
         # must still contribute evidence of its own, outside the report.
+        operation = left
         required = left - right
         first: tuple[bytes, ...] = ()
         second: tuple[bytes, ...] = ()
@@ -1884,7 +1897,12 @@ class SourceCatalog:
             and re.match(r"where\s+", actions[0], re.I)
             and not query.startswith(actions[0])
         ):
-            required &= set(_terms(actions[0]))
+            # A leading command can name the requested operation.
+            # Only a report is set aside for both evidence checks.
+            requested = set(_terms(actions[0]))
+            required &= requested
+            if not _COMMAND.search(query.partition(actions[0])[0]):
+                operation = left & requested
             first = _action_words(
                 re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), catalog=self.catalog
             )
@@ -1913,7 +1931,7 @@ class SourceCatalog:
 
         orders = (pair, pair[::-1])
         if not any(
-            supports(a, left, required, first) and supports(b, right, right - left, second)
+            supports(a, operation, required, first) and supports(b, right, right - left, second)
             for a, b in orders
         ):
             return False
@@ -1972,7 +1990,7 @@ class SourceCatalog:
             return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors, actions = request
         if actions:
-            query = sentences(query)[-1].text
+            query = " ".join(actions)
         ranked = self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
