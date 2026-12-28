@@ -91,7 +91,20 @@ def request(catalog: FileCatalog, query: str) -> tuple[str, str] | None:
 
 def _owner(catalog: FileCatalog, path: str) -> _Declaration | None:
     row = _type(catalog, path.rsplit("/", 1)[-1][:-5])
-    return row if row and row.path == path and row.kind == "class" else None
+    if not row or row.path != path or row.kind != "class":
+        return None
+    # Both roles require a current, explicitly declared constructor.
+    return (
+        row
+        if any(
+            d.path == path
+            and d.kind == "function"
+            and d.tier == "treesitter"
+            and d.qualified == row.qualified + "." + row.name
+            for d in catalog._owners[row.name]
+        )
+        else None
+    )
 
 
 def can_read(catalog: FileCatalog, query: str, name: str) -> bool:
@@ -113,10 +126,6 @@ def can_read(catalog: FileCatalog, query: str, name: str) -> bool:
             and m.path.rpartition("/")[0] == folder
             and size + (m.size_bytes or 0) <= _BUDGET
             and (other := _owner(catalog, m.path))
-            and any(
-                d.path == other.path and d.qualified == other.qualified + "." + other.name
-                for d in catalog._owners[other.name]
-            )
             and _locations(query, (owner.path, other.path))
             for m in catalog._modules
         )
@@ -233,7 +242,11 @@ def _setter(
         len(defaults) != 1
         or _body(defaults[0])
         or not any(n.type == "public" for n in defaults[0].children[0].children)
-        or _bounded(builder, product.owner.name, builder.owner.name)
+        or _bounded(builder, builder.owner.name)
+        or any(
+            m.type == "method_declaration" and _simple_type(m) == product.owner.name
+            for m in product.members
+        )
         or any(m.type in ("block", "static_initializer") for m in builder.members)
     ):
         return ""
@@ -352,13 +365,14 @@ def _writer(
         return None
     writers = [
         m
-        for m in product.members
+        for unit in (builder, product)
+        for m in unit.members
         if m.type == "method_declaration"
         and any(
             _simple_type(p) == "Writer" for p in _statements(m.child_by_field_name("parameters"))
         )
     ]
-    if len(writers) != 1:
+    if len(writers) != 1 or writers[0] not in product.members:
         return None
     method = writers[0]
     result = _text(method.child_by_field_name("type"))
@@ -369,9 +383,10 @@ def _writer(
         or not re.fullmatch(r"[A-Z]\w+Writer", result)
         or any(
             n != method and (_name(n) == result or _simple_type(n) == result)
-            for n in product.members
+            for unit in (builder, product)
+            for n in unit.members
         )
-        or _bounded(product, "Writer", result)
+        or any(_bounded(unit, "Writer", result, product.owner.name) for unit in (builder, product))
         or not _one_creation(builder, product, result)
         or not _instance(method, result)
         or product.method(catalog, _name(method)) != method

@@ -491,6 +491,16 @@ def test_a_product_initializer_alone_blocks_the_path() -> None:
     "builder_method,emitter_method",
     [
         (
+            "",
+            "public static Emitter unmarked(Plan plan) { plan.mark = false; return plan.finish(); }",
+        ),
+        (
+            "public stream.CsvWriter open(java.io.Writer out) throws java.io.IOException { this.mark = false; return finish().open(out); }",
+            "",
+        ),
+        ("public stream.CsvWriter other() { return null; }", ""),
+        ("public void alternate(java.io.Writer out) {}", ""),
+        (
             "public void alternate(java.io.Writer out) throws java.io.IOException { out.write(Emitter.MARK); }",
             "",
         ),
@@ -512,4 +522,16 @@ def test_the_two_classes_must_agree_on_the_only_creation_and_write(
         emitter = emitter.replace("private static final String MARK", "static final String MARK")
     texts = {_BUILDER: plan, _PRODUCT: emitter}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
+
+
+def test_an_implicit_builder_constructor_skips_the_checkout() -> None:
+    plan = _PLAN[: _PLAN.index("  public Plan()")] + _PLAN[_PLAN.index("  @Fluent") :]
+    texts = {**_TEXT, _BUILDER: plan}
+    catalog = _catalog(texts)
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        pytest.fail("An indexed constructor is required before reading source")
+
+    local = catalog.defer_sources(read, expected_commit=_HEAD)
     assert local and not local.shortlist(_ORDER, expected_commit=_HEAD)
