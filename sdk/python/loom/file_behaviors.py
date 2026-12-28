@@ -18,7 +18,7 @@ from loom import (
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
-from loom.file_intent import _COMMAND, sentences
+from loom.file_intent import _COMMAND, class_subject, sentences
 from loom.file_overloads import overload_key
 from loom.file_selection import (
     _EXCLUSION,
@@ -55,6 +55,7 @@ class Behavior(NamedTuple):
     ask: _Words
     snapshot: bool = False
     snapshot_only: bool = False
+    method: _Declaration | None = None
 
 
 class _Branch(NamedTuple):
@@ -63,6 +64,7 @@ class _Branch(NamedTuple):
     words: _Words
     conditions: tuple[_Words, ...]
     compounds: tuple[_Words, ...]
+    method: _Declaration | None
 
 
 class _Snapshot(NamedTuple):
@@ -143,9 +145,21 @@ def behavior_request(
     )
     if len(candidates) < 2 or not _available(catalog):
         return None
+    # A named Python class restricts the match even if its method
+    # is missing from the preview or the report mentions joint inputs.
+    method = None
+    role = class_subject(sentences(query)[-1].action)
+    if role and any(
+        d.kind == "class" and d.path.endswith(".py") for d in catalog._owners.get(role.name, ())
+    ):
+        rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
+        checked = file_preview_owners.preview_method(catalog, rows, role.name)
+        if not checked:
+            return None
+        method = checked[0]
     words = request[0] | request[1]
     if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
-        return Behavior(candidates, *request)
+        return Behavior(candidates, *request, method=method)
     # A nested reader and its collection need not have their own declarations.
     # In that case only a verified snapshot can resolve this lookup.
     if (
@@ -359,7 +373,7 @@ def _branch(
         operation = words("equality")
         identifiers.update(operation | words("compare"))
         compounds.add(words(owner) | operation)
-    return _Branch(path, operation, frozenset(identifiers), checks, tuple(compounds))
+    return _Branch(path, operation, frozenset(identifiers), checks, tuple(compounds), method)
 
 
 def _enclosing_type(fn: Node) -> str:
@@ -499,7 +513,12 @@ def _supports(site: Branch, request: Behavior) -> bool:
 
 
 def behavior_paths(query: str, request: Behavior, sites: tuple[Branch, ...]) -> tuple[str, ...]:
-    choices = {site.path for site in sites if _supports(site, request)}
+    matched = [site for site in sites if _supports(site, request)]
+    if request.method and not any(
+        isinstance(site, _Branch) and site.method is request.method for site in matched
+    ):
+        return ()
+    choices = {site.path for site in matched}
     if len(choices) == 1 and choices <= request.paths:
         return _locations(query, tuple(choices))
     return ()

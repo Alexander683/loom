@@ -847,6 +847,8 @@ async def test_an_observation_cannot_rescue_an_unchecked_method(changed: str) ->
         ("tested main against stable", False),
         ("tested main versus stable", False),
         ("tested main alongside stable", False),
+        ("tested main side by side with stable", False),
+        ("tested main side-by-side with stable", False),
         ("compared two commits", False),
         ("tested both tags", False),
         ("switched to main", False),
@@ -1069,8 +1071,9 @@ def test_an_annotation_needs_a_value_to_support_the_assignment(statement: str, o
 
 @pytest.mark.parametrize("defer", [True, False])
 @pytest.mark.parametrize("field", ["region", "other"])
+@pytest.mark.parametrize("via", ["both", "lexical"])
 async def test_an_operation_on_the_wrong_owner_cannot_replace_the_requested_class(
-    defer: bool, field: str
+    defer: bool, field: str, via: str
 ) -> None:
     sources = {
         **_OBSERVED,
@@ -1083,6 +1086,7 @@ async def test_an_operation_on_the_wrong_owner_cannot_replace_the_requested_clas
 """,
     }
     rows, preview = _evidence(sources)
+    preview["results"][-1]["via"] = via
     catalog = _catalog(rows)
     local = (
         catalog.defer_sources(Mock(return_value=sources), expected_commit=_PIN)
@@ -1098,4 +1102,43 @@ async def test_an_operation_on_the_wrong_owner_cannot_replace_the_requested_clas
         namespace="code-a",
         sources=local,
     )
-    assert result.shortlist == ((_ONE,) if field == "region" else ())
+    assert result.shortlist == ((_ONE,) if field == "region" and via == "both" else ())
+
+
+@pytest.mark.parametrize("same_file", [True, False])
+def test_a_joint_input_cannot_move_a_match_to_another_class(same_file: bool) -> None:
+    other = """class Address:
+    def choose_region(self, envelope):
+        if envelope.broken and not envelope.region:
+            return self.default_region
+        return envelope.region
+"""
+    sources = {**_OBSERVED, _TWO: other}
+    if same_file:
+        sources = {**_OBSERVED, _ONE: _OBSERVED[_ONE] + "\n" + other}
+    rows, preview = _evidence(sources)
+    if same_file:
+        ticket, init = rows[0]["declarations"]
+        ticket["end_line"] = init["end_line"] = preview["results"][-1]["end_line"] = 6
+        address = {
+            **ticket,
+            "name": "Address",
+            "qualified_name": "src.east::Address",
+            "start_line": 8,
+            "end_line": 12,
+        }
+        method = {
+            **init,
+            "name": "choose_region",
+            "qualified_name": "src.east::Address::choose_region",
+            "start_line": 9,
+            "end_line": 12,
+        }
+        rows[0]["declarations"].extend((address, method))
+    local = _catalog(rows).with_sources(sources, expected_commit=_PIN)
+    assert local
+    query = (
+        "I tested Mailbox with a broken envelope together with the receipt. "
+        "Where does Ticket choose the default region?"
+    )
+    assert not local._check_preview(query, "org", "code-a", preview)

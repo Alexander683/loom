@@ -666,8 +666,7 @@ use for the missing region value?” asks about Ticket. The SDK checks a
 direct method in the live preview against the local catalog. A condition
 must use a word from the report and the method body must use the object
 in the question. For an explicit operation, the SDK checks the guarded
-call and its object. Each requested class needs its own matching method. Use the suggestion to inspect the file and
-verify the behavior.
+call and its object. Each requested class needs its own matching method.
 
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Use a plain statement such as

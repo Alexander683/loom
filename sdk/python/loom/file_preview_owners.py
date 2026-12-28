@@ -83,7 +83,7 @@ class Members(NamedTuple):
         return tuple(m.method.path for m in self.matches)
 
 
-def _preview_method(
+def preview_method(
     catalog: FileCatalog, rows: Mapping[str, Mapping[str, Any]], name: str
 ) -> tuple[_Declaration, bool, list[ast.stmt] | None] | None:
     cls = indexed_class(catalog, name)
@@ -122,7 +122,7 @@ def _match(
         return None
     if any(word in catalog._owners for word in re.findall(r"\b[A-Z]\w*\b", action)):
         return None
-    checked = _preview_method(catalog, rows, name)
+    checked = preview_method(catalog, rows, name)
     if not checked:
         return None
     method, complete, body = checked
@@ -218,7 +218,8 @@ _REQUEST = re.compile(
 
 
 _COMPARISON = re.compile(
-    r"\b(?:vs|versus|against|alongside|relative to|side[ -]by[ -]side|compared (?:to|with)|"
+    r"\b(?:vs|versus|against|alongside|relative to|side[ -]by[ -]side(?: with)?|"
+    r"compared (?:to|with)|"
     r"in (?:parallel|contrast) with|as opposed to|next to|together with)\b",
     re.I,
 )
@@ -568,7 +569,7 @@ def observed_methods(
     for role in roles:
         if not re.fullmatch("[a-z]+(?: [a-z]+)+", role.action):
             return None
-        checked = _preview_method(catalog, rows, role.name)
+        checked = preview_method(catalog, rows, role.name)
         if not checked:
             return None
         observed = _check_action(checked[0], role.action, context, terms)
