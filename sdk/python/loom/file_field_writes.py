@@ -470,11 +470,19 @@ def _fields_written(
             yield alias, grouped
 
 
-_PLATFORM = re.compile(
-    r"_(?:aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|"
-    r"plan9|solaris|wasip1|windows|zos|386|amd64p32|amd64|arm64|arm|loong64|mips(?:64)?(?:le)?|"
-    r"ppc64(?:le)?|riscv64|s390x|sparc64|wasm)$"
+# Go retains historical OS and architecture names in filename matching.
+_PLATFORM = frozenset(
+    "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 "
+    "solaris wasip1 windows zos 386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle "
+    "mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc "
+    "sparc64 wasm".split()
 )
+
+
+def _constrained(path: str) -> bool:
+    name = path.rpartition("/")[2]
+    prefix = name.partition(".")[0].removesuffix("_test")
+    return name.startswith((".", "_")) or ("_" in prefix and prefix.rpartition("_")[2] in _PLATFORM)
 
 
 def sites(
@@ -494,9 +502,7 @@ def sites(
             variants = frozenset(
                 path
                 for path, source in package.items()
-                if path.rpartition("/")[2].startswith((".", "_"))
-                or _PLATFORM.search(path.rpartition("/")[2].partition(".")[0].removesuffix("_test"))
-                or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
+                if _constrained(path) or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
             )
             packages[directory] = go_loader(
                 catalog, package, variants=variants, builtins=("make", "len", "delete", "string")

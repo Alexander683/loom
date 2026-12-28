@@ -372,3 +372,12 @@ def test_type_switch_and_sibling_keys_preserve_the_requested_flow():
         "if row.City", 'layout := w.Group; if layout == "" { layout = fallback }; if row.City'
     ).replace("= row.City }", "= row.City.Format(layout) }")
     assert _pick(writer=changed, helper=helper, source=source) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["armbe", "arm64be", "mips64p32", "mips64p32le", "ppc", "riscv", "s390", "sparc"],
+)
+def test_historical_architectures_are_still_filename_constraints(suffix: str) -> None:
+    assert not _pick(pair=(f"xml_{suffix}.go", "reserve.go"))
+    assert not _pick(pair=("xml_writer.go", f"reserve_linux_{suffix}.gen.go"))
