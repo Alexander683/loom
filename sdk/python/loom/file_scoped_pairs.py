@@ -416,8 +416,8 @@ class SharedFile(NamedTuple):
     path: str
     first: str
     second: str
-    left: _Words
-    right: _Words
+    left: bytes
+    right: bytes
     report: _Words
 
     def supported(self, methods: tuple[Method, ...]) -> bool:
@@ -429,15 +429,16 @@ class SharedFile(NamedTuple):
             if owner not in (self.first, self.second):
                 continue
             body = method.body
-            if owner == self.first and body & self.left:
+            if owner == self.first and self.left in body:
                 left.update(self.report & body)
-            if owner == self.second and body & self.right:
+            if owner == self.second and self.right in body:
                 right.update(self.report & body)
         return bool(left & right)
 
 
 _MORE_ACTIONS = re.compile(
-    r"\b(?:along|together|paired|combined|coupled|joined|followed(?: up)?) with\b"
+    r"\b(?:along|together|paired|combined|coupled|joined) with\b"
+    r"|\b(?:followed|besides|plus|including|additionally|separately)\b"
     r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to|with (?:a |the )?second)\b"
     r"|\b(?:methods?|functions?|handlers?|routines?|helpers?|callbacks?|classes|locations?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
@@ -448,26 +449,24 @@ _REPORT_REQUEST = re.compile(
     r"compare|include|look up|give me|need to|read|open|name)\b",
     re.I,
 )
-_QUALIFIER = re.compile(r"\b(?:by|via|using|despite|although|so that)\b", re.I)
-_MODIFIER = re.compile(
-    r"^(?:(?:always|already|sometimes|still|ever|again|just|first|often|then|now|even|"
-    r"usually|finally|actually|normally|carefully|also|only|really|automatically) +)+",
+_QUALIFIER = re.compile(
+    r"\b(?:in|from|against|with|by|via|using|despite|although|so that|at|to|"
+    r"under|within|through|during|around|into|over|between|per|like|about|whose|where|which|that)\b",
     re.I,
 )
 
 
-def _objects(action: str, terms: _Terms) -> _Words:
-    # A condition or a later step cannot supply the requested object.
+def _object(action: str, terms: _Terms) -> bytes | None:
+    # Match the final word of the direct object, as in "check damaged receipts".
+    # A predicate, a later step or a condition cannot supply that word.
     head = _SEPARATOR.split(action, maxsplit=1)[0]
     head = _TEMPORAL.split(head, maxsplit=1)[0]
-    head = _MODIFIER.sub("", _QUALIFIER.split(head, maxsplit=1)[0], count=1)
-    verb, _, rest = head.partition(" ")
-    if not verb or len(set(terms(head))) < 2:
-        return frozenset()
-    # Exclude the whole predicate in "now check the receipt", without
-    # guessing whether a verb such as "apply" is an adverb.
-    obj = re.split(r"\b(?:an?|the) +", rest, maxsplit=1, flags=re.I)[-1]
-    return frozenset(terms(obj)).difference(terms(verb))
+    head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
+    predicate, _, noun = head.rpartition(" ")
+    word = next(terms(noun), None)
+    if not word or not (others := set(terms(predicate))) or word in others:
+        return None
+    return word
 
 
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
@@ -502,9 +501,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     if not report:
         return None
 
-    x = _objects(roles[0].action, terms).difference(subjects, right)
-    y = _objects(roles[1].action, terms).difference(subjects, left)
-    if not x or not y:
+    x, y = (_object(v.action, terms) for v in roles)
+    if not x or not y or x in subjects or x in right or y in subjects or y in left:
         return None
     for cls in (a, b):
         if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):

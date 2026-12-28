@@ -795,3 +795,56 @@ def test_the_object_of_a_subordinate_condition_is_not_a_detail(condition: str) -
         "restore the balance", f"check the invoice {condition} a missing balance"
     )
     assert not _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    ["regularly check receipts", "routinely check every receipt", "check damaged receipts"],
+)
+def test_a_modifier_cannot_supply_an_object_without_an_article(predicate: str) -> None:
+    query = _SHARED.replace("check the receipt", predicate)
+    assert _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
+        _PAIR[0],
+    )
+    for replacement in ("data.check(data.total)", "data.damaged"):
+        body = _STORES.replace("data.receipt", replacement)
+        assert not _local(first=body, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "against the invoice",
+        "in the absence of an invoice",
+        "from the invoice",
+        "with a pending invoice",
+    ],
+)
+def test_a_later_article_cannot_displace_the_direct_object(tail: str) -> None:
+    query = _SHARED.replace("check the receipt", "check receipts " + tail)
+    assert _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
+        _PAIR[0],
+    )
+    body = _STORES.replace("data.receipt", "data.invoice")
+    assert not _local(first=body, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("noun", ["endpoint", "checkpoint"])
+def test_a_command_suffix_in_the_report_is_not_a_request(noun: str) -> None:
+    query = _SHARED.replace("A damaged manifest arrived.", f"A manifest {noun} failed.")
+    assert _local(first=_STORES, second=_OTHER_FILE).shortlist(query, expected_commit=_COMMIT) == (
+        _PAIR[0],
+    )
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["followed by saving an invoice", "besides saving an invoice", "followed up with a refund"],
+)
+def test_a_trailing_step_is_a_separate_request(tail: str) -> None:
+    query = _SHARED.replace("balance?", "balance " + tail + "?")
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(_listing(_files())).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()

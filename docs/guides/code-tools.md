@@ -487,9 +487,10 @@ Read the methods to verify what they do.
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Each class needs a direct method
 with a condition. Both method bodies must use the same word from the
-report. Each also needs a distinct detail from its question beyond the
-opening verb. The file must rank first locally without a tie. A class
-name in a comment cannot establish a match.
+report. Each needs a distinct object from its question. For example,
+“check damaged receipts” needs an identifier containing “receipt”.
+The file must rank first locally without a tie. A class name in a
+comment cannot establish a match.
 
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to

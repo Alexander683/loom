@@ -59,7 +59,7 @@ _PREFACE = re.compile(
 
 
 _COMMAND = re.compile(
-    r"(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
+    r"\b(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
     re.ASCII | re.I,
 )
 
