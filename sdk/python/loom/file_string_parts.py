@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_intent import _COMMAND, _FILE_ROLE, _LOCATION, Sentence, paired_locations, sentences
 from loom.file_lookups import _body, _params
+from loom.file_selection import looks_named
 from loom.file_validators import _attr, _bindings, _name
 
 if TYPE_CHECKING:
@@ -154,19 +155,28 @@ def _order_request(parts: tuple[Sentence, ...]) -> tuple[str, str] | None:
     return owner.capitalize() if owner.islower() else owner, field
 
 
-_QUESTION = re.compile(r"(?<!\S)(?:where|which|what|how) (?!to )")
+_QUESTION = re.compile(r"(?<!\S)(?:where|which|what|how) (?!to )", re.I)
 
 
 def _location_head(text: str) -> bool:
     # A relative clause ("the formatter, which sorts ...") modifies the
     # current request. A second location ("which method ...") starts a new one.
-    if text.startswith("what "):
-        text = "which " + text[5:]
-    return bool(
-        _LOCATION.match(text)
-        or _FILE_ROLE.match(text)
-        or text.startswith(("how ", "which part of "))
-    )
+    head, _, rest = text.partition(" ")
+    if head.lower() in {"where", "how"}:
+        return True
+
+    def location(role: str) -> bool:
+        phrase = "which " + role
+        return bool(
+            _LOCATION.match(phrase)
+            or _FILE_ROLE.match(phrase)
+            or role.lower().startswith("part of ")
+        )
+
+    # Check "which ServiceName method" without interpreting the verb in
+    # "which sorts method names" as a class. Preserve identifier case here.
+    owner, _, role = rest.partition(" ")
+    return location(rest) or (looks_named(owner.removesuffix("'s")) and location(role))
 
 
 def _requests(prose: str) -> Iterator[str]:
@@ -188,7 +198,7 @@ def _requests(prose: str) -> Iterator[str]:
             if not _location_head(text[second.start() :]):
                 continue
             # Keep a lead-in like "and in the other class, which ..." together.
-            gap = text[first.end() : second.start()]
+            gap = text[first.end() : second.start()].lower()
             join = max(gap.rfind(" and "), gap.rfind("; "))
             if join < 0:
                 join = gap.rfind(", ")
@@ -217,7 +227,7 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
 
     if "str()" in prose and (_ROUND_TRIP.match(query) or _MOVED.match(query)):
         return True
-    return claim(prose) and any(claim(step) for step in _requests(prose))
+    return claim(prose) and any(claim(step.lower()) for step in _requests(query))
 
 
 def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> str | None:
@@ -229,14 +239,14 @@ def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> 
     # A description alone can rule out a filename guess. A named lookup
     # needs a split request distinct from the archive adjective.
     description = _DESCRIBED.match(prose) if "archive" in prose else None
-    action = prose[description.end() :] if description and named else prose
+    action = query[description.end() :] if description and named else query
     split = "archive" in prose and (
         (not named and description)
         or (
             ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
             and (
-                (not named and "separat" in action)
-                or any(_SPLIT.search(step) for step in _requests(action))
+                (not named and "separat" in prose)
+                or any(_SPLIT.search(step.lower()) for step in _requests(action))
             )
         )
     )

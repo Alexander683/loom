@@ -793,6 +793,12 @@ def test_two_separate_locations_can_mention_string_parts(
         " and which helper in OrderService submits the",
         " and what helper in OrderService submits the",
         " and what module in OrderService submits the",
+        " and which OrderService method submits the",
+        " and what OrderService helper submits the",
+        ", which OrderService function submits the",
+        " and then which OrderService method submits the",
+        "; which OrderService method submits the",
+        " and which OrderService's method submits the",
         " and what part of OrderService submits the",
         " and which part of OrderService submits the",
         ", which part of OrderService submits the",
@@ -806,6 +812,7 @@ def test_two_separate_locations_can_mention_string_parts(
 @pytest.mark.parametrize(
     ("lead", "first", "object_name"),
     [
+        ("Where does InvoiceBuilder select a formatter", "select_formatter", "order"),
         ("Where does InvoiceBuilder select a formatter", "select_formatter", "ordered items"),
         ("Where does InvoiceBuilder select a formatter", "select_formatter", "round trip tickets"),
         (
@@ -912,6 +919,8 @@ def test_a_formatter_can_target_business_orders(object_name: str, article: str) 
     "modifier",
     [
         "for labels and notes, which sorts them",
+        "for labels and notes, which sorts method names",
+        "for labels and notes, which sorts file names",
         "for labels and notes, which orders them",
         "for labels, notes and package numbers, which rearranges them",
         "for labels and notes which keeps them and which sorts them",
