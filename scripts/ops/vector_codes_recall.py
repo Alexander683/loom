@@ -590,6 +590,16 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.memory_embeddings",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
+    Unprobed(
+        name="mirror_set_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="set_candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of the reader's access sets in its mirrors "
+        "(`(namespace, set_id) IN {set_ranges}`), in rounds that widen up to the candidate "
+        "ceiling",
+    ),
 )
 
 # Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of

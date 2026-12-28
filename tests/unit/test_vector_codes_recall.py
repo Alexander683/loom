@@ -1552,10 +1552,13 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
+        "set_candidates": "terms = [*where, _SET_RANGES, _OF_SOURCES]",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
             assert shapes[site.function] in _function_source(site.file, site.function), site.name
+    copy_reads = importlib.import_module("server.knowledge.store.vector_copy")
+    assert copy_reads._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
     # The tie group statement ranks what each of its callers' cut binds.
     groups = {
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
