@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import _COMMAND, sentences, simple_report
-from loom.file_scoped_pairs import directories_agree, indexed_class
+from loom.file_scoped_pairs import Result, directories_agree, indexed_class, revision_constraint
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
+    class_report,
 )
 
 if TYPE_CHECKING:
@@ -25,7 +27,7 @@ if TYPE_CHECKING:
 
 _SCOPE = re.compile(
     r"\b(?:file|files|path|paths|modules?|packages?|directories|directory|sources?|"
-    r"implementations?|definitions?|locations?|branches?|repositories|repository|"
+    r"implementations?|definitions?|locations?|branch(?:es)?|repositories|repository|"
     r"caller|callee|instead|alternate|other|another|different|separate|both|"
     r"should|must|required|needed|also|including|included|show[n]?|under|"
     r"within|outside|inside|checkout|revision|tagged|commit|version|fork|main)\b",
@@ -53,59 +55,86 @@ def _primary(body: Node) -> Node | None:
     return None
 
 
-def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> tuple[frozenset[bytes], bool]:
-    """Distinguish a returned field from a condition that merely mentions it."""
-    empty = frozenset[bytes](), False
+def _registry(statement: Node, words: Callable[[str], frozenset[bytes]]) -> frozenset[bytes]:
+    """A size check must guard a lookup of the same dictionary's only key."""
+    text = statement.text or b""
+    if len(text) > 512 or b"next" not in text:
+        return frozenset()
+    try:
+        tree = ast.parse(text)
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return frozenset()
+    match tree.body:
+        case [
+            ast.Return(
+                ast.BoolOp(
+                    ast.And(),
+                    [
+                        ast.Call(ast.Name("isinstance"), [ast.Name(name), ast.Name("dict")], []),
+                        ast.Compare(
+                            ast.Call(ast.Name("len"), [ast.Name(sized)], []),
+                            [ast.Eq()],
+                            [ast.Constant(1)],
+                        ),
+                        ast.Compare(
+                            ast.Call(
+                                ast.Name("next"),
+                                [ast.Call(ast.Name("iter"), [ast.Name(source)], [])],
+                                [],
+                            ),
+                            [ast.In()],
+                            [ast.Attribute(_, field)],
+                        ),
+                    ],
+                )
+            )
+        ] if name == sized == source:
+            return words(field)
+    return frozenset()
+
+
+def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
+    """Keep the returned value separate from other identifiers in the method."""
+    empty = Result()
     step = _primary(body)
     if not step:
         return empty
-    if step.type == "if_statement":
-        test = step.child_by_field_name("condition")
-        block = step.child_by_field_name("consequence")
-        if not test or not block or test.end_byte - test.start_byte > 128:
-            return empty
-        checked = re.fullmatch(rb"self\.(\w+) is not None", test.text or b"")
-        if (
-            checked
-            and (result := _primary(block))
-            and result.type == "return_statement"
-            and result.text == b"return self." + checked[1]
-        ):
-            return words(checked[1].decode()), False
-    if step.type == "return_statement" and step.end_byte - step.start_byte <= 512:
-        # A condition on a different collection cannot establish the size
-        # of the one being inspected. Ignore strings and nested scopes.
-        item: Node | None = step.named_child(0)
-        while item and item.type in ("parenthesized_expression", "boolean_operator"):
-            if item.type == "boolean_operator":
-                if not any(c.type == "and" for c in item.children):
-                    return empty
-                item = item.child_by_field_name("left")
-            else:
-                item = item.named_child(0)
-        if (
-            item
-            and item.type == "call"
-            and (typed := re.fullmatch(rb"isinstance\((\w+), dict\)", item.text or b""))
-        ):
-            parent = item.parent
-            right = (
-                parent.child_by_field_name("right")
-                if parent and parent.type == "boolean_operator"
-                else None
-            )
-            if (
-                right
-                and right.type == "comparison_operator"
-                and right.text == b"len(" + typed[1] + b") == 1"
-            ):
-                return frozenset(), True
-    return empty
+    if step.type == "return_statement":
+        return Result(registry=_registry(step, words))
+    if step.type != "if_statement":
+        return empty
+    test = step.child_by_field_name("condition")
+    block = step.child_by_field_name("consequence")
+    if not test or not block or test.end_byte - test.start_byte > 128:
+        return empty
+    result = _primary(block)
+    if not result or result.type != "return_statement" or not result.named_child_count:
+        return empty
+    checked = re.fullmatch(rb"self\.(\w+) is not None", test.text or b"")
+    if checked and result.text == b"return self." + checked[1]:
+        return Result(cached=words(checked[1].decode()))
+    # Both paths must return a value. Check the operation on the path
+    # where the caller supplies the input named in the condition.
+    last = next((n for n in reversed(body.named_children) if not n.is_extra), None)
+    if (
+        not last
+        or last.type != "return_statement"
+        or not last.named_child_count
+        or step.child_by_field_name("alternative")
+    ):
+        return empty
+    ordinary, guarded = last.named_child(0), result.named_child(0)
+    if test.type == "not_operator":
+        ordinary, guarded = guarded, ordinary
+    if ordinary.type != "attribute" or guarded.type not in ("call", "binary_operator"):
+        return empty
+    return Result(operation=guarded.type)
 
 
 class Subject(NamedTuple):
     owner: _Declaration
     report: str
+    verb: str
     operand: str
     relation: str
     clause: str
@@ -119,32 +148,39 @@ class Subject(NamedTuple):
             for m in methods
             if m.declaration.qualified.rpartition("::")[0] == self.owner.qualified
         ]
-        context = frozenset(terms(self.clause))
         if not self.operand:
-            # A question about a repeated request can name a value in the
-            # report and condition, with no direct object after "return".
-            shared = context.intersection(terms(self.report))
-            return any(shared & method.operation & method.returned[0] for method in members)
-        noun = self.operand.split()[-1]
-        expected = frozenset(terms("dict" if noun == "dictionary" else noun))
-        if not expected:
-            return False
+            target = re.search(r"\b(?:the|its|my) ([a-z]+) again$", self.clause)
+            if not target:
+                return False
+            expected = frozenset(terms(target[1]))
+            return bool(
+                expected
+                and expected <= frozenset(terms(self.report))
+                and any(expected <= m.operation & m.returned.cached for m in members)
+            )
         if self.relation == "whose":
-            # A container check and the code handling a key may live in
-            # different methods. Require the property in both places.
             details = frozenset(terms(self.clause.split()[-1]))
-            prop = frozenset(terms(self.clause.split("only ")[1].split(" ")[0]))
+            prop = frozenset(terms("key"))
             return bool(
                 details
                 and prop
-                and any(m.returned[1] and expected | details <= m.body for m in members)
-                and any(prop | details <= m.body for m in members)
+                and any(details <= m.returned.registry for m in members)
+                and any(not m.returned.registry and prop | details <= m.body for m in members)
             )
-        # The operation and the condition cannot come from different methods.
+        expected = frozenset(terms(self.operand))
         tail = frozenset(terms(" ".join(self.clause.split()[-2:])))
-        return len(tail) == 2 and any(
-            expected <= m.operation and tail <= m.body and any(tail & c for c in m.conditions)
-            for m in members
+        operation = "binary_operator" if self.verb in {"calculate", "compute"} else "call"
+        return (
+            len(tail) == 2
+            and bool(expected)
+            and any(
+                expected <= m.operation
+                and m.returned.operation == operation
+                and tail <= m.body
+                and m.conditions
+                and bool(tail & m.conditions[0])
+                for m in members
+            )
         )
 
 
@@ -160,17 +196,27 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
     text = re.sub(r"( during (?:a|the) [a-z]+) check\b", r"\1", text)
     return (
         not _OTHER_INTENT.search(text)
+        and not revision_constraint(text)
+        and not re.search(
+            r"\b(?:requested|mandatory|desired|second|first|target|wanted|too|last|provided|listed)\b",
+            text,
+            re.I,
+        )
         and not re.search(
             r"\b(?:to|from|for|on|at|with|by|then|before|after|in(?! the [a-z]+ contents of))\b",
             text,
             re.I,
         )
         and simple_report(text)
-        and bool(
-            re.match(
-                r"(?:(?:Our|The|My|An?) Identifier (?:[a-z]+s|was|is) "
-                r"|(?:I|We) (?:noticed|saw|observed) )",
-                text,
+        and (
+            class_report(text)
+            or bool(
+                re.match(
+                    r"(?:(?:Our|The|My|An?) Identifier "
+                    r"(?:calls|uses|reuses|wraps|runs|creates|loads|invokes) "
+                    r"|(?:I|We) (?:noticed|saw|observed) )",
+                    text,
+                )
             )
         )
     )
@@ -209,11 +255,21 @@ def request(catalog: FileCatalog, query: str) -> Subject | None:
     elif not obj or verb == "return":
         return None
     if relation == "whose" and not (
-        obj in ("one-item dictionary", "one-item dict")
+        verb in {"keep", "preserve", "handle", "encode"}
+        and obj in ("one-item dictionary", "one-item dict")
         and re.fullmatch(
             r"(?:its )?only key (?:matches|equals|is) (?:an? |the )?(?:[a-z]+ )?[a-z]+", clause
         )
     ):
+        return None
+    if relation != "whose" and verb not in {
+        "return",
+        "calculate",
+        "compute",
+        "build",
+        "rebuild",
+        "reconstruct",
+    }:
         return None
     anchors = _ordered_anchors(query)
     # Only refine a two-file name match. Do not create a new suggestion
@@ -231,4 +287,4 @@ def request(catalog: FileCatalog, query: str) -> Subject | None:
         or not directories_agree(catalog, query, owner.path, other.path)
     ):
         return None
-    return Subject(owner, lead, obj or "", relation, clause)
+    return Subject(owner, lead, verb, obj or "", relation, clause)

@@ -191,6 +191,12 @@ class Rejection(NamedTuple):
     modifiers: _Words
 
 
+class Result(NamedTuple):
+    cached: _Words = frozenset()
+    registry: _Words = frozenset()
+    operation: str = ""
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -200,7 +206,7 @@ class Method(NamedTuple):
     rejections: tuple[Rejection, ...]
     conditions: tuple[_Words, ...]
     inputs: frozenset[bytes] = frozenset()
-    returned: tuple[_Words, bool] = (frozenset(), False)
+    returned: Result = Result()
 
     @property
     def identifiers(self) -> _Words:
@@ -517,17 +523,19 @@ def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
     return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
 
 
-def restricted_location(text: str) -> bool:
+def revision_constraint(text: str) -> bool:
     return bool(
-        _SCOPE.search(text)
-        or _SEPARATE.search(text)
-        or re.search(
+        re.search(
             r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
             r"revision|version|fork|HEAD)\b",
             text,
             re.I,
         )
     )
+
+
+def restricted_location(text: str) -> bool:
+    return bool(_SCOPE.search(text) or _SEPARATE.search(text) or revision_constraint(text))
 
 
 def unscoped_report(text: str) -> bool:

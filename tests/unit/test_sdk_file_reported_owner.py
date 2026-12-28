@@ -136,3 +136,72 @@ def test_two_requested_owners_keep_both_paths() -> None:
     query = "How does OrderPage submit a basket and where does TaxService compute the full amount?"
     c = _catalog(_listing(_files()))
     assert c.shortlist(query, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "OrderPage is requested too.",
+        "OrderPage is my first target.",
+        "OrderPage is mandatory.",
+        "The OrderPage status fields.",
+        "The OrderPage entries and the TaxService methods.",
+        "OrderPage uses TaxService as of the release branch.",
+        "OrderPage uses TaxService as of HEAD.",
+    ],
+)
+def test_an_extra_request_or_revision_cannot_be_reduced_to_the_second_class(lead: str) -> None:
+    data = _files()
+    catalog = _catalog(_listing(data))
+    local = catalog.with_sources(data, expected_commit=_COMMIT)
+    assert local
+    query = lead + " " + _ASK
+    for reader in (catalog, local):
+        assert reader.shortlist(query, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize(
+    ("question", "body"),
+    [
+        (
+            _QUERY,
+            _OWNER.replace("full_amount", "log_amount")
+            .replace("return self.amount - bill.discount", "self.logger.info(bill.discount)")
+            .replace("return self.amount", "return None"),
+        ),
+        (
+            _QUERY,
+            _OWNER.replace(
+                "return self.amount - bill.discount", "self.logger.info(bill.discount)"
+            ).replace("return self.amount", "return None"),
+        ),
+        (_QUERY, _OWNER.replace("full_amount", "other_amount")),
+        (_SAVED, _CACHE.replace("balance", "page")),
+        (
+            _CONTAINER,
+            _CHECK.replace("next(iter(payload)) in self.names", "self.key_name is not None").split(
+                "    def export"
+            )[0],
+        ),
+        (
+            _CONTAINER,
+            _CHECK.replace(
+                "next(iter(payload)) in self.names", "next(iter(self.items)) in self.names"
+            ),
+        ),
+        (
+            _CONTAINER,
+            _CHECK.replace(
+                "next(iter(payload)) in self.names", "next(iter(payload)) not in self.names"
+            ),
+        ),
+        (_CONTAINER, _CHECK.replace("and len", "or len")),
+        (_CONTAINER, _CHECK.replace("self.names", "self.aliases")),
+    ],
+)
+def test_unrelated_values_and_actions_do_not_establish_the_requested_operation(
+    question: str, body: str
+) -> None:
+    data = _files(body)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
