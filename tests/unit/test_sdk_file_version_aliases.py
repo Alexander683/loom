@@ -146,6 +146,10 @@ def test_inconsistent_or_shadowed_evidence_stays_open(file: str, old: str, new: 
         ("blue_4_7", "blue_04_7"),
         ("blue_4_7", "green_4_7"),
         ("includes", "never includes"),
+        ("includes", "cannot emit"),
+        ("includes", "can't emit"),
+        ("includes", "fails to emit"),
+        ("includes", "omits"),
         ("includes", "excludes"),
         ("includes", "in another module includes"),
         ("Our release", "Find the builder and our release"),
@@ -220,3 +224,15 @@ def test_two_callers_share_the_table_without_sharing_their_names() -> None:
             _QUERY.replace("local bundle", "old bundle"), expected_commit=_REV
         ) == (_DESKTOP, "lib/elsewhere.py")
     assert build.call_count == 2  # One table check per linked generator.
+
+
+@pytest.mark.parametrize("arguments", ["major, major", "info.level, info.level"])
+def test_repeated_components_can_only_emit_equal_numbers(arguments: str) -> None:
+    source = _FILES[_DESKTOP].replace("Revision(major, minor)", f"Revision({arguments})")
+    _check({**_FILES, _DESKTOP: source}, _QUERY, (), links=_LINKS)
+    _check(
+        {**_FILES, _DESKTOP: source.replace("Revision(4, 7)", "Revision(4, 4)")},
+        _QUERY.replace("blue_4_7", "blue_4_4"),
+        (_DESKTOP, _INDEX),
+        links=_LINKS,
+    )

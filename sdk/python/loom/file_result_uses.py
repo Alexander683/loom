@@ -141,7 +141,7 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     if not pair or _OTHER_INTENT.search(query) or _OTHER_OWNER.search(query):
         return None
     if versions := file_version_aliases.request(query, pair):
-        return versions
+        return None if _SCOPE.search(pair.report) else versions
     if keyed := file_keyed_records.request(query, pair):
         return None if _SCOPE.search(keyed.query) else keyed
     if _ordered_anchors(query):

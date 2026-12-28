@@ -66,17 +66,13 @@ def request(query: str, pair: LocationPair) -> Request | None:
     if "alias" not in query or _EXCLUSION.search(query):
         return None
     versions = _VERSIONS.search(pair.report)
-    if not versions or _VERSIONS.search(pair.report, versions.end()):
+    if not versions:
         return None
     cleaned = pair.report.replace(versions[0], "two forms", 1)
     if (
         not simple_report(cleaned)
         or restricted_location(cleaned)
-        or re.search(
-            r"\b(?:not|no|never|only|instead|except|excludes?|or|other|elsewhere)\b|n't\b",
-            cleaned,
-            re.I,
-        )
+        or re.search(r"\b(?:excludes|omits?|lacks?|missing|failed to|fails to)\b", cleaned, re.I)
     ):
         return None
     for reverse in (False, True):
@@ -120,6 +116,7 @@ class _Use(NamedTuple):
     family: str
     major: int | None
     minor: int | None
+    same: bool
 
 
 def _yields(
@@ -173,7 +170,7 @@ def _yields(
     return None
 
 
-def _components(args: list[ast.expr]) -> tuple[int | None, int | None] | None:
+def _components(args: list[ast.expr]) -> tuple[int | None, int | None, bool] | None:
     if len(args) != 2:
         return None
     parts: list[int | None] = []
@@ -184,7 +181,15 @@ def _components(args: list[ast.expr]) -> tuple[int | None, int | None] | None:
             parts.append(arg.value)
         else:
             return None
-    return parts[0], parts[1]
+    # Two reads of a single version slot cannot supply unequal numbers.
+    match args:
+        case [ast.Name(first), ast.Name(second)]:
+            same = first == second
+        case [ast.Attribute(ast.Name(obj), left), ast.Attribute(ast.Name(other), right)]:
+            same = (obj, left) == (other, right)
+        case _:
+            same = False
+    return parts[0], parts[1], same
 
 
 def _uses(fn: ast.FunctionDef) -> Iterator[_Use]:
@@ -253,7 +258,9 @@ def _entries(mapping: ast.Dict, use: _Use) -> dict[tuple[int, int], str]:
     return {
         (a, b): name
         for (a, b), name in entries.items()
-        if (use.major is None or use.major == a) and (use.minor is None or use.minor == b)
+        if (not use.same or a == b)
+        and (use.major is None or use.major == a)
+        and (use.minor is None or use.minor == b)
     }
 
 
