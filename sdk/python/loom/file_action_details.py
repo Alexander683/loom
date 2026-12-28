@@ -82,7 +82,9 @@ def _observation(text: str) -> bool:
     # request for a definition or caller elsewhere in the sentence.
     text = re.sub(r"^(Two|Several|Multiple) included (?=[a-z]+s give me )", r"\1 ", text)
     if class_request(text) or re.search(
-        r"\b(?:requests?|callers?|callees?|references?|targets?|both|also|desire)\b",
+        r"\b(?:requests?|callers?|callees?|references?|targets?|both|also|desire|"
+        r"branches|commits|revisions|versions|checkouts|forks|refs|tags|heads|"
+        r"files?|directories|folders?|packages?|paths?|modules?|repos?|repositories)\b",
         text,
         re.I,
     ):
@@ -93,8 +95,10 @@ def _observation(text: str) -> bool:
     if _SEPARATE.search(text):
         return False
     text = _POSITION.sub("", text)
+    if restricted_location(text):
+        return False
     text = re.sub(r"^(?:Two|Several|Multiple) [a-z]+s give me ", "The input contains ", text)
-    return simple_report(text) and not restricted_location(text)
+    return simple_report(text)
 
 
 def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
@@ -146,9 +150,7 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
             or not (hit := _ACTION.fullmatch(action))
             or _PREPOSITION.search(hit[2])
             or restricted_location(hit[2])
-            or re.search(
-                r"\b(?:and|unless|when|if|then|before|after|since|during|while|by|for)\b", hit[2]
-            )
+            or re.search(r"\b(?:when|if|before|after|since|during|while|for)\b", hit[2])
         ):
             return None
         owner = indexed_class(catalog, role.name)
@@ -173,6 +175,6 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Pair | None:
     ):
         return None
     report = frozenset(terms(pair.report)) - a.name - b.name
-    if not report or not report & (a.operands | b.operands):
+    if report.isdisjoint(a.operands | b.operands):
         return None
     return Pair(locations, (a, b), report)
