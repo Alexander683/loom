@@ -119,13 +119,12 @@ def _receives(init: ast.FunctionDef, field: str, hidden: set[str]) -> bool:
                 # The original parameter can also be retained on a matching field.
                 allowed = {value}
                 for other in _body(init):
-                    if (
-                        isinstance(other, ast.Assign)
-                        and len(other.targets) == 1
-                        and _attr(other.targets[0]) == arg
-                        and _name(other.value) == arg
-                    ):
-                        allowed.add(other.value)
+                    match other:
+                        case ast.Assign([target], ast.Name() as original) | ast.AnnAssign(
+                            target, _, ast.Name() as original
+                        ):
+                            if _attr(target) == original.id == arg:
+                                allowed.add(original)
                 stores = [n for n in nodes if _attr(n) == arg and isinstance(n, ast.Attribute)]
                 return (
                     len(stores) <= 1
@@ -266,8 +265,10 @@ def sites(
         if not caller or "__init__" not in methods or "__call__" not in methods:
             continue
         cls, call = methods["__call__"]
-        queue = _queue(methods["__init__"][1], spread, check.module)
-        if _receives(caller[1], field, check.hidden) and _collects(call, queue, check.module):
+        receiver, ctor = methods["__init__"]
+        queue = _queue(ctor, spread, check.module | file_subjects._type_parameters(receiver, ctor))
+        hidden = check.module | file_subjects._type_parameters(cls, call)
+        if _receives(caller[1], field, check.hidden) and _collects(call, queue, hidden):
             found.append(Site(check.source, _digest(field), file_subjects._base(cls, catalog)))
     return tuple(found)
 

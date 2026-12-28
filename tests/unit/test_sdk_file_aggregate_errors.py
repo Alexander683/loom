@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -217,8 +218,27 @@ def test_builtin_collection_conversion_cannot_be_shadowed(name: str) -> None:
     _check(caller=caller.replace("self, jobs", f"self, jobs, {name}"))
 
 
-def test_a_processor_may_keep_the_original_alongside_the_normalized_collection() -> None:
+@pytest.mark.parametrize("annotation", ["", ": list"])
+def test_a_processor_may_keep_the_original_alongside_the_normalized_collection(
+    annotation: str,
+) -> None:
     caller = _CALLER.replace("self, jobs", "self, task").replace(
-        "self.jobs = self.prepare(jobs,", "self.task = task\n        self.jobs = self.prepare(task,"
+        "self.jobs = self.prepare(jobs,",
+        f"self.task{annotation} = task\n        self.jobs = self.prepare(task,",
     )
     _check(caller=caller, match=True)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Type parameter syntax")
+@pytest.mark.parametrize(
+    ("site", "shadow"),
+    [
+        ("class Bundle", "tuple"),
+        ("def __init__", "tuple"),
+        ("def __call__", "isinstance"),
+        ("class Bundle", "dict"),
+    ],
+)
+def test_receiver_type_parameters_may_shadow_builtins(site: str, shadow: str) -> None:
+    _check(target=_TARGET.replace(site, f"{site}[Other]"), match=True)
+    _check(target=_TARGET.replace(site, f"{site}[{shadow}]"))
