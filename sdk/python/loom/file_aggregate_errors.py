@@ -83,7 +83,21 @@ def _receives(init: ast.FunctionDef, field: str, hidden: set[str]) -> bool:
     nodes = list(ast.walk(init))
     if sum(_attr(n) == field for n in nodes) != 1:
         return False
-    args = {a.arg for a in ast.iter_child_nodes(init.args) if isinstance(a, ast.arg)} - {"self"}
+    # Passing the receiver to another operation can replace the field
+    # without a second assignment to the same attribute.
+    receivers = {
+        n.value
+        for n in nodes
+        if isinstance(n, ast.Attribute) and n.attr not in {"__dict__", "__setattr__", "__delattr__"}
+    }
+    if any(_name(n) == "self" and n not in receivers for n in nodes):
+        return False
+    # Spreading a keyword mapping would pass the keys as operations.
+    args = {
+        a.arg
+        for a in ast.iter_child_nodes(init.args)
+        if isinstance(a, ast.arg) and a is not init.args.kwarg and a.arg != "self"
+    }
     bound = _bindings(init)
     if bound["self"] != 1 or "__init__" in hidden or bool(getattr(init, "type_params", ())):
         return False
@@ -185,7 +199,9 @@ def _details(fn: ast.FunctionDef, stmt: ast.stmt, caught: str, kw: ast.keyword) 
     return False
 
 
-def _collects(fn: ast.FunctionDef, queue: str, module: frozenset[str]) -> bool:
+def _collects(
+    fn: ast.FunctionDef, queue: str, module: frozenset[str], parameters: set[str]
+) -> bool:
     lists, steps = file_subjects._after_setup(fn)
     params = _params(fn)
     if not queue or not params or len(lists) != 1 or len(steps) not in (2, 3):
@@ -217,7 +233,9 @@ def _collects(fn: ast.FunctionDef, queue: str, module: frozenset[str]) -> bool:
         ):
             bound = _bindings(fn)
             if (
-                bound[kind]
+                kind in parameters
+                or error in parameters
+                or bound[kind]
                 or bound[error]
                 or any(bound[name] != 1 for name in (*params, item, caught, dest))
             ):
@@ -226,7 +244,7 @@ def _collects(fn: ast.FunctionDef, queue: str, module: frozenset[str]) -> bool:
                 return False
             if kwargs and (len(kwargs) != 1 or not _details(fn, handler[0], caught, kwargs[0])):
                 return False
-            return _appends(handler[-1], caught, dest, bound.keys() | module)
+            return _appends(handler[-1], caught, dest, bound.keys() | module | parameters)
     return False
 
 
@@ -267,8 +285,10 @@ def sites(
         cls, call = methods["__call__"]
         receiver, ctor = methods["__init__"]
         queue = _queue(ctor, spread, check.module | file_subjects._type_parameters(receiver, ctor))
-        hidden = check.module | file_subjects._type_parameters(cls, call)
-        if _receives(caller[1], field, check.hidden) and _collects(call, queue, hidden):
+        parameters = file_subjects._type_parameters(cls, call)
+        if _receives(caller[1], field, check.hidden) and _collects(
+            call, queue, check.module, parameters
+        ):
             found.append(Site(check.source, _digest(field), file_subjects._base(cls, catalog)))
     return tuple(found)
 

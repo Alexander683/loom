@@ -200,6 +200,10 @@ def test_no_source_read_without_the_constructor_link() -> None:
         "self.jobs = jobs\n        del jobs[:]",
         "self.jobs = jobs\n        jobs[0] = replacement",
         "self.jobs = jobs\n        reset(jobs)",
+        "self.jobs = jobs\n        setattr(self, 'jobs', [])",
+        "self.jobs = jobs\n        alias = self\n        alias.jobs.clear()",
+        "self.jobs = jobs\n        self.__dict__['jobs'] = []",
+        "self.jobs = jobs\n        self.__setattr__('jobs', [])",
         "items = jobs\n        items.clear()\n        self.jobs = jobs",
     ],
 )
@@ -237,8 +241,18 @@ def test_a_processor_may_keep_the_original_alongside_the_normalized_collection(
         ("def __init__", "tuple"),
         ("def __call__", "isinstance"),
         ("class Bundle", "dict"),
+        ("class Bundle", "Rejected"),
+        ("def __call__", "Rejected"),
     ],
 )
 def test_receiver_type_parameters_may_shadow_builtins(site: str, shadow: str) -> None:
     _check(target=_TARGET.replace(site, f"{site}[Other]"), match=True)
     _check(target=_TARGET.replace(site, f"{site}[{shadow}]"))
+
+
+@pytest.mark.parametrize("argument", ["jobs", "list(jobs)", "tuple(jobs)"])
+def test_spreading_a_keyword_mapping_would_invoke_the_keys(argument: str) -> None:
+    caller = _CALLER.replace("self, jobs", "self, **jobs").replace(
+        "self.prepare(jobs, ordered=True)", argument
+    )
+    _check(caller=caller)
