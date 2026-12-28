@@ -203,7 +203,7 @@ def requested_members(
 
 
 _REQUEST = re.compile(
-    r"\b(?:checked out|check out|snapshots?|releases?|worktrees?|commits?|branch(?:es)?|"
+    r"\b(?:checked out|check out|snapshots?|builds?|releases?|worktrees?|commits?|branch(?:es)?|"
     r"revisions?|versions?|checkouts?|forks?|refs?|tags?|heads?|repositories|repos?|"
     r"sources?|targets?|implementations?|must|"
     r"should|needs?|needed|wanted|"
@@ -215,7 +215,21 @@ _REQUEST = re.compile(
 
 
 def _observation(text: str) -> bool:
-    if not re.match(r"(?:I|We) (?:[a-z]+ed|got|saw|gave|sent|ran|found|made|had|set|put) ", text):
+    # Accept a single action and its observation. An earlier action
+    # can change the checkout before the operation being described.
+    clauses = re.split(r"\b(?:and|but|then|so|while|before|after)\b|,", text, flags=re.I)
+    if (
+        not re.match(
+            r"(?:I|We) (?:got|saw|gave|sent|ran|found|made|had|set|put|submitted|passed|"
+            r"uploaded|provided|tried|used|entered|posted|supplied|called|tested|received) ",
+            text,
+        )
+        or len(clauses) > 2
+    ):
+        return False
+    if len(clauses) == 2 and not re.match(
+        r"(?:I |we )?(?:got|saw|noticed|observed|received) ", clauses[1].strip()
+    ):
         return False
     # An article distinguishes the noun from an instruction to list names.
     report = re.sub(r"\ba list of (?:file (?=names?\b))?", "a collection of ", text)
@@ -261,24 +275,26 @@ def _leaf(node: Node | None, words: Callable[[str], _Words], *, operation: bool 
 def _arguments(call: Node, words: Callable[[str], _Words]) -> Iterator[_Words]:
     """A simple interpolation passes its expression, not the surrounding prose."""
     args = call.child_by_field_name("arguments")
-    if not args:
+    if not args or args.named_child_count != 1:
         return
-    for arg in args.named_children:
-        if arg.type == "keyword_argument":
-            if not (value := arg.child_by_field_name("value")):
-                continue
-            arg = value
-        if direct := _leaf(arg, words):
-            yield direct
-        parts = arg.named_children if arg.type == "concatenated_string" else [arg]
-        for part in parts:
-            if part.type != "string":
-                continue
-            for child in part.named_children:
-                if child.type == "interpolation" and (
-                    field := _leaf(child.child_by_field_name("expression"), words)
-                ):
-                    yield field
+    arg = args.named_children[0]
+    if arg.type == "keyword_argument":
+        label = arg.child_by_field_name("name")
+        value = arg.child_by_field_name("value")
+        if not label or label.text not in {b"value", b"item", b"object"} or not value:
+            return
+        arg = value
+    if direct := _leaf(arg, words):
+        yield direct
+    parts = arg.named_children if arg.type == "concatenated_string" else [arg]
+    for part in parts:
+        if part.type != "string":
+            continue
+        for child in part.named_children:
+            if child.type == "interpolation" and (
+                field := _leaf(child.child_by_field_name("expression"), words)
+            ):
+                yield field
 
 
 def _destination(
