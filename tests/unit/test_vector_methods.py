@@ -220,7 +220,8 @@ async def test_clearing_an_override_to_an_ivf_class_default_moves_only_off_its_s
     """A cleared override whose class default is `ivf` serves the scan once ready:
     clearing an override that serves that scan changes nothing searches read, so its
     queued row holds no move for the build to check, and clearing one that serves
-    another method is a move from it."""
+    `exact` is a move from it. Clearing an `ivf` override that its clusters serve is no
+    checked move either: the scan serves at once."""
     monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
     written: list[tuple[str, object]] = []
 

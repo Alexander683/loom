@@ -221,16 +221,17 @@ is ready, as a set of `hnsw` over a scan does
 ([why](../architecture/vector-index-methods.md#moves-to-a-scan-or-to-clusters)). A
 namespace that follows a documents default of `ivf` reads no clusters: the class's scan
 of the coded copy serves it. A set to `default` while that default is `ivf` therefore
-moves the namespace to that scan, checked as its searches will read it, and changes
-nothing for a namespace the scan serves already. A set from such a namespace moves from
-the scan: `codes_first` serves at once, and so does `exact` where the scan is `exact`;
-the scan serves until a move to `ivf`, or to `exact` from a `codes_first` scan, passes
-its check. A set to `default` over another method while the documents default is `hnsw`
-queues the graph's build at once, whatever the namespace's size, and its dry run weighs
-that graph; a namespace whose graph is ready keeps it. On a namespace that already
-follows that default with no graph asked for, a set to `default` builds nothing: the
-graph comes [on its own](#automatic-graph-builds) past the minimum, and the dry run
-states the scan's costs with `default_not_built`.
+moves the namespace to that scan: from a graph or another scan the move is checked as
+its searches will read it, from the clusters of an `ivf` set the namespace goes to the
+scan at once, with no check, and a namespace the scan serves already sees no change. A
+set from such a namespace moves from the scan: `codes_first` serves at once, and so does
+`exact` where the scan is `exact`; the scan serves until a move to `ivf`, or to `exact`
+from a `codes_first` scan, passes its check. A set to `default` over another method
+while the documents default is `hnsw` queues the graph's build at once, whatever the
+namespace's size, and its dry run weighs that graph; a namespace whose graph is ready
+keeps it. On a namespace that already follows that default with no graph asked for, a
+set to `default` builds nothing: the graph comes [on its own](#automatic-graph-builds)
+past the minimum, and the dry run states the scan's costs with `default_not_built`.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 

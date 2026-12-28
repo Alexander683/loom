@@ -84,19 +84,20 @@ answered by the scan in the same request, with no second wait, and names its nam
 `cold`: a graph that slow is being loaded.
 
 **A namespace is read through its clusters** when `methods.method_from` serves it `ivf`:
-its `method` row says `ivf`, or a move away from `ivf` has not passed its check, and the
-request carries no filter, asks for no brute force, hidden chunks or past record time,
-and needs no more candidates than the ceiling. One candidate statement per namespace
-reads the copy, codes first, NAMESPACES_AT_ONCE of them at once: the clusters nearest
-the query, the clusters the build emptied and the fresh tier, or the whole copy as one
-cluster while the namespace has no serving centroids. A probe set whose rows would pass
-the scan threshold is clamped (`ivf.clamp`), and the answer's `applied` names it. The
-keyed read of the hits is the index read's. A failed statement, or a page short of rows
-the probed clusters still held, is answered by the scan. An `ivf` namespace the scan
-ranks is named with its reason: it holds a withheld copy or rows the caller's label
-condition leaves out (`filtered`: the probed clusters are the query's nearest whatever
-the reader may see in them), its clustered read failed in the last `INDEX_SKIP_SECONDS`
-(`failed`), or the request reads no clusters (its reason).
+its `method` row says `ivf` and no move to it is still checked, or a move away from
+`ivf` has not passed its check, and the request carries no filter, asks for no brute
+force, hidden chunks or past record time, and needs no more candidates than the ceiling.
+One candidate statement per namespace reads the copy, codes first, NAMESPACES_AT_ONCE of
+them at once: the clusters nearest the query, the clusters the build emptied and the
+fresh tier, or the whole copy as one cluster while the namespace has no serving
+centroids. A probe set whose rows would pass the scan threshold is clamped
+(`ivf.clamp`), and the answer's `applied` names it. The keyed read of the hits is the
+index read's. A failed statement, or a page short of rows the probed clusters still
+held, is answered by the scan. An `ivf` namespace the scan ranks is named with its
+reason: it holds a withheld copy or rows the caller's label condition leaves out
+(`filtered`: the probed clusters are the query's nearest whatever the reader may see in
+them), its clustered read failed in the last `INDEX_SKIP_SECONDS` (`failed`), or the
+request reads no clusters (its reason).
 
 **What a graph namespace falls to.** A namespace whose graph is asked for
 (`MethodState.asks_graph`: its `method` row says `hnsw`, or it follows the class default

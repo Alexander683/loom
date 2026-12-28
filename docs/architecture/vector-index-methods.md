@@ -294,10 +294,13 @@ what serves meanwhile under `serving`, the scan for a scope that follows a class
 of `ivf`. A cleared override whose class default is `ivf` serves the class's scan once
 ready (`methods.serves_once_ready`), so clearing an override that serves that scan moves
 nothing: its `queued` row names `ivf` under both, which holds no move, and the index
-build turns it `off`. A move away from a graph that serves keeps the graph's figures,
-its warm replicas and when it was last verified in that row (`domain.kept_graph`), but
-only for a graph of the namespace's current reset that a pass vouched for in the last
-ten minutes, with no erasure's drop to come; otherwise the scan serves meanwhile.
+build turns it `off`. Clearing an `ivf` override that its clusters serve goes to that
+scan at once, unchecked: a `ready` one queues no build (`methods.Switch.builds`), so only
+its `method` row is written, and a `failed` one's `queued` row names `ivf` under both
+keys too. A move away from a graph that serves keeps the graph's figures, its warm
+replicas and when it was last verified in that row (`domain.kept_graph`), but only for
+a graph of the namespace's current reset that a pass vouched for in the last ten
+minutes, with no erasure's drop to come; otherwise the scan serves meanwhile.
 `method_for` serves `serving` while the row is `queued`, `verifying` or `failed` (reason
 `moving`, or `failed`), a graph only while the row keeps its figures, and the target
 once it is `ready`. Every other class and scope moves at once. A scoped `build` row is
