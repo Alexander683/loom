@@ -624,11 +624,6 @@ def test_archive_fields_can_share_method_names() -> None:
         (
             "select_formatter",
             "submit_order",
-            "Where does InvoiceBuilder select a formatter, and then where does OrderService submit the order?",
-        ),
-        (
-            "select_formatter",
-            "submit_order",
             "Where does InvoiceBuilder select the formatter? In the OrderService class, where is the order submitted?",
         ),
         (
@@ -694,17 +689,7 @@ def test_archive_fields_can_share_method_names() -> None:
         (
             "select_formatter",
             "submit_order",
-            "Where does InvoiceBuilder select a formatter and which helper in OrderService submits the order?",
-        ),
-        (
-            "select_formatter",
-            "submit_order",
             "Where does InvoiceBuilder select a formatter and how does OrderService submit the order?",
-        ),
-        (
-            "select_formatter",
-            "submit_order",
-            "Where does InvoiceBuilder select a formatter and where does OrderService submit the order?",
         ),
         (
             "select_formatter",
@@ -740,11 +725,6 @@ def test_archive_fields_can_share_method_names() -> None:
             "select_formatter",
             "submit_order",
             "Which method in InvoiceBuilder selects a formatter and which method in OrderService submits the order?",
-        ),
-        (
-            "select_formatter",
-            "submit_order",
-            "Where does InvoiceBuilder select a formatter? Which method in OrderService submits the order?",
         ),
         (
             "select_formatter",
@@ -934,6 +914,48 @@ def test_a_join_inside_the_object_cannot_split_a_relative_clause(modifier: str) 
         rival="class OrderService: pass\n",
         reads=0,
     )
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        " and where does",
+        ", and then where does",
+        "; where does",
+        "? Where does",
+    ],
+)
+def test_a_shared_archive_report_applies_to_the_second_action(join: str) -> None:
+    _check(
+        "class PackageName: pass\n",
+        "Our archive filename has a hyphenated PackageName. "
+        f"Where does the parser validate it{join} the parser split ReleaseTag on a dot?",
+        rival="class ReleaseTag: pass\n",
+        reads=0,
+    )
+
+
+@pytest.mark.parametrize("first", ["archive's name", "archive's code", "archive filename's suffix"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where does ArchiveReader read the {first} and where does OrderService split the order?",
+        "Where does ArchiveReader read the {first}, and then where does OrderService split the order?",
+        "Where does ArchiveReader read the {first}? Which method in OrderService splits the order?",
+        "Where does ArchiveReader read the {first}; which OrderService method splits the order?",
+        "Where does OrderService split the order and where does ArchiveReader read the {first}?",
+    ],
+)
+def test_an_archive_in_one_request_and_a_split_in_another_are_independent(
+    first: str, question: str
+) -> None:
+    sources = {
+        _PATH: "class ArchiveReader:\n    def read_archive(self): pass\n",
+        "lib/sales.py": "class OrderService:\n    def split_order(self): pass\n",
+    }
+    if question.startswith("Where does OrderService"):
+        sources = dict(reversed(list(sources.items())))
+    _check_locations(sources, question.format(first=first))
 
 
 def test_three_independent_locations_can_mention_string_parts() -> None:

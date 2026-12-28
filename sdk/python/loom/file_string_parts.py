@@ -183,15 +183,23 @@ def _requests(prose: str) -> Iterator[str]:
     """A report can qualify both requests. A modifier in one cannot qualify the other."""
     if (pair := paired_locations(prose)) and _location_head(pair.second):
         for step in (pair.first, pair.second):
-            yield f"{pair.report} {step}"
+            yield f"{pair.report}. {step}" if pair.report else step
         return
     parts = sentences(prose)
-    separate = (
-        len(parts) > 1
-        and not parts[0].has("why")
-        and all(p.asked or _COMMAND.match(p.action) or _QUESTION.match(p.action) for p in parts)
-    )
-    scopes = tuple(p.action for p in parts) if separate else (prose,)
+
+    def request(part: Sentence) -> bool:
+        return bool(part.asked or _COMMAND.match(part.action) or _QUESTION.match(part.action))
+
+    report = ""
+    scopes: tuple[str, ...] = (prose,)
+    if len(parts) > 1 and all(map(request, parts[1:])):
+        if not request(parts[0]):
+            # Keep the full stop so that the first word of a question cannot
+            # become the last word of the reported field.
+            report = parts[0].text + ". "
+            scopes = tuple(p.action for p in parts[1:])
+        elif not parts[0].has("why"):
+            scopes = tuple(p.action for p in parts)
     for text in scopes:
         start = 0
         for first, second in pairwise(_QUESTION.finditer(text)):
@@ -204,9 +212,9 @@ def _requests(prose: str) -> Iterator[str]:
                 join = gap.rfind(", ")
             if join >= 0:
                 end = first.end() + join
-                yield text[start:end]
+                yield report + text[start:end]
                 start = end + 1
-        yield text[start:]
+        yield report + text[start:]
 
 
 def _reports_order(query: str, prose: str, *, named: bool) -> bool:
@@ -230,25 +238,26 @@ def _reports_order(query: str, prose: str, *, named: bool) -> bool:
     return claim(prose) and any(claim(step.lower()) for step in _requests(query))
 
 
+def _reports_split(text: str, *, named: bool) -> bool:
+    if "archive" not in text:
+        return False
+    # A description alone can rule out a filename guess. A named lookup
+    # needs a split request distinct from the archive adjective.
+    if description := _DESCRIBED.match(text):
+        return not named or bool(_SPLIT.search(text[description.end() :]))
+    if "whose " not in text and not re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", text):
+        return False
+    return (not named and "separat" in text) or bool(_SPLIT.search(text))
+
+
 def string_request(catalog: FileCatalog, query: str, *, named: bool = False) -> str | None:
     """A filename alone cannot establish sorting or a split between two fields."""
     if len(query) > 256:
         return None
     prose = query.lower()
     order = _reports_order(query, prose, named=named)
-    # A description alone can rule out a filename guess. A named lookup
-    # needs a split request distinct from the archive adjective.
-    description = _DESCRIBED.match(prose) if "archive" in prose else None
-    action = query[description.end() :] if description and named else query
-    split = "archive" in prose and (
-        (not named and description)
-        or (
-            ("whose " in prose or re.search(rf"{_ARCHIVE_NAME}(?:['’]s| {_HAS}) ", prose))
-            and (
-                (not named and "separat" in prose)
-                or any(_SPLIT.search(step.lower()) for step in _requests(action))
-            )
-        )
+    split = "archive" in prose and any(
+        _reports_split(step.lower(), named=named) for step in _requests(query)
     )
     if not (order or split) or not all(m.path.endswith(".py") for m in catalog._modules):
         return None
