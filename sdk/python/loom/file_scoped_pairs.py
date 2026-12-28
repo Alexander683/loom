@@ -22,6 +22,7 @@ from loom.file_selection import (
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
+    class_report,
 )
 
 if TYPE_CHECKING:
@@ -513,7 +514,11 @@ def directories_agree(catalog: FileCatalog, query: str, path: str) -> bool:
 
 def unscoped_report(text: str) -> bool:
     """A location attached to the class in the report still restricts the answer."""
-    return simple_report(text) and not (_SCOPE.search(text) or _SEPARATE.search(text))
+    return class_report(text) and not (
+        _SCOPE.search(text)
+        or _SEPARATE.search(text)
+        or re.search(r"\b(?:from|checkout)\b", text, re.I)
+    )
 
 
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
@@ -530,7 +535,8 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
-        or not unscoped_report(pair.report)
+        or not simple_report(pair.report)
+        or _SCOPE.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))

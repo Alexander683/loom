@@ -66,7 +66,7 @@ _COMMAND = re.compile(
 
 _REPORT_REQUEST = re.compile(
     r"\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
-    r"compare|include|look (?:up|for|into|at)|need|want|require|read|open|name|display|highlight|"
+    r"compare|include|look (?:up|for|into|at)|need|want|read|open|name|display|highlight|"
     r"summarize|print|get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
     r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
     r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|me|us|"

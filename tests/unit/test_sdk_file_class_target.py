@@ -135,7 +135,20 @@ def test_two_explicitly_requested_classes_keep_both_locations(query: str) -> Non
 
 
 @pytest.mark.parametrize(
-    "lead", ["Show the", "Open", "Inspect the", "I require", "Review", "Read", "List"]
+    "lead",
+    [
+        "Show the",
+        "Open",
+        "Inspect the",
+        "I require",
+        "We request the",
+        "I ask for",
+        "We wish to see",
+        "I need",
+        "Review",
+        "Read",
+        "List",
+    ],
 )
 def test_a_separate_request_for_the_first_class_preserves_both_paths(lead: str) -> None:
     rows, preview = _evidence(_DATA)
@@ -185,6 +198,9 @@ def test_an_identifier_in_the_report_can_contain_digits_or_underscores(name: str
     assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
     assert not shortlist(query, "code-a", preview)
     assert tool_files(query, "code-a", preview) == (None, ())
+    preview["results"] = [row for row in preview["results"] if row["path"] == _TWO]
+    local = _catalog(rows).with_sources(data, expected_commit=_PIN)
+    assert local and local._check_preview(query, "org", "code-a", preview) == (_TWO,)
 
 
 @pytest.mark.parametrize("path", [_TWO, _ONE])

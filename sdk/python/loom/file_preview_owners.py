@@ -141,7 +141,6 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ...
             or parts[0].asked
             or len(_ordered_anchors(query)) < 2
             or not unscoped_report(parts[0].text)
-            or re.search(r"\b(?:from|checkout)\b", parts[0].text, re.I)
             or not (role := class_role(parts[1].action))
             or _ordered_anchors(role.action)
         ):
