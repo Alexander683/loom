@@ -350,8 +350,6 @@ def _competing_declaration(
     stem: str,
     names: set[str] | frozenset[str],
     others: Iterable[tuple[str, ...]],
-    *,
-    simple: Iterable[str] = (),
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
     parts = sentences(query)
@@ -381,8 +379,6 @@ def _competing_declaration(
             r"\b(?:it|its|they|their|them|this|those|these|there|such)\b", action, re.I
         )
     )
-    if report_only and any(_root(word) in details for word in simple):
-        return True
     return any(
         len(details.intersection(name)) >= 2
         or (report_only and len(name) == 1 and name[0] in details)
@@ -689,6 +685,30 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _preview_conflict(
+    query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
+) -> bool:
+    if len(files) < 2:
+        return False
+    stem = PurePosixPath(path).stem.strip("_").lower()
+    # A prose match can come from the owner alone. Check it as a
+    # filename only if the report actually names that file.
+    if prose:
+        parts = sentences(query)
+        if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
+            return False
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
+        names.update(_parts(declaration[0]))
+    rivals = (
+        _spelling(pair[1], all_words=True)
+        for row in rows
+        if row["path"] in files and row["path"] != path and (pair := _function_names(row))
+    )
+    return _competing_declaration(query, stem, names, rivals)
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -699,21 +719,9 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and len(files) > 1:
-        path = chosen[0]
-        stem = PurePosixPath(path).stem.strip("_").lower()
-        names = _parts(files[path].rsplit(".", 1)[-1])
-        first = next(row for row in rows if row["path"] == path)
-        if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
-            names.update(_parts(declaration[0]))
-        rivals = (
-            _spelling(pair[1], all_words=True)
-            for row in rows
-            if row["path"] in files and row["path"] != path and (pair := _function_names(row))
-        )
-        if _competing_declaration(query, stem, names, rivals):
-            # Falling through to prose matching could promote either side of the conflict.
-            return None
+    if not anchors and len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0]):
+        # Falling through to prose matching could promote either side of the conflict.
+        return None
     if len(chosen) == 1:
         row = next(r for r in rows if r["path"] == chosen[0])
         if _contract_only(query, row, named=bool(anchors)):
@@ -1186,7 +1194,10 @@ def _suggest(
         proposed = _specific_module(query, rows, files)
     else:
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
-    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+    if len(proposed) == 1 and (
+        not _supports_question(query, rows, proposed[0])
+        or (not _anchors(query) and _preview_conflict(query, rows, files, proposed[0], prose=True))
+    ):
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices

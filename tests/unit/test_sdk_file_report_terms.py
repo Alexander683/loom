@@ -25,24 +25,33 @@ def _files(language: str) -> dict[str, str]:
 
 @pytest.mark.parametrize("language", ["py", "ts"])
 @pytest.mark.parametrize(
-    "question",
+    ("question", "competitor"),
     [
-        _ASK,
-        "Which function rejects duplicate orders?",
-        "Find the method that rejects duplicate orders.",
+        (_ASK, "reject"),
+        ("Which function rejects duplicate orders?", "reject"),
+        ("Find the method that rejects duplicate orders.", "reject"),
+        (_ASK, "_reject"),
+        ("Which function logs duplicate orders?", "log"),
     ],
 )
 async def test_a_competing_filename_must_support_the_question_itself(
-    language: str, question: str
+    language: str, question: str, competitor: str
 ) -> None:
     files = _files(language)
+    guard = "src/guards." + language
+    files[guard] = files[guard].replace("reject", competitor)
     catalog = _catalog(files)
-    page = _preview(tuple(files), sources=files)
     query = _REPORT + question
-    assert not catalog.shortlist(query, expected_commit=_COMMIT)
-    assert not shortlist(query, "code-a", page)
-    assert tool_files(query, "code-a", page) == (None, ())
-    assert not await _select(page, query, files)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
+    assert eager and deferred
+    for local in catalog, eager, deferred:
+        assert not local.shortlist(query, expected_commit=_COMMIT)
+    for paths in (tuple(files), tuple(reversed(files))):
+        page = _preview(paths, sources=files)
+        assert not shortlist(query, "code-a", page)
+        assert tool_files(query, "code-a", page) == (None, ())
+        assert not await _select(page, query, files)
 
 
 @pytest.mark.parametrize("language", ["py", "ts"])
