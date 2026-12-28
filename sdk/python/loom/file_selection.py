@@ -629,23 +629,25 @@ def class_report(text: str) -> bool:
     # Keep digit and underscore checks on the prose, outside identifiers.
     anchors = _ordered_anchors(text)
     masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
-    # A bare class name or two names that share one predicate form
-    # a subject. A separate following command still has to be rejected.
+    # Only a pair of names sharing a predicate may form a coordinated
+    # subject. A list of separate noun groups could request both files.
+    if masked.startswith("Identifier "):
+        masked = "The " + masked
+    shared = re.sub(r"\bIdentifier and (?:the )?Identifier ", "Identifier ", masked, count=1)
+    if re.search(r",|\b(?:and|or|plus|then|also)\b|  ", shared, re.I):
+        return False
     # A final plural noun ("the TicketLog fields") looks like a
     # third-person verb. Require a complement or an explicit comparison.
     if not re.search(
         r"\b(?:is|are|was|were|had|has|have|"
         r"(?!(?:class|classes|methods|fields|members|functions)\b)[a-z]{2,}(?:s|ed)) [a-zA-Z]",
-        masked,
-    ) and not re.search(
-        r"Identifier and (?:the )?Identifier (?:disagree|agree|differ|conflict|match|diverge)$",
-        masked,
+        shared,
+    ) and not (
+        shared != masked
+        and re.search(r"\bIdentifier (?:disagree|agree|differ|conflict|match|diverge)$", shared)
     ):
         return False
-    if masked.startswith("Identifier "):
-        masked = "The " + masked
-    masked = re.sub(r"Identifier and (?:the )?Identifier ", "Identifier ", masked)
-    return simple_report(masked)
+    return simple_report(shared)
 
 
 def _context_only(query: str) -> bool:

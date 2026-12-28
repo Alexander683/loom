@@ -518,7 +518,7 @@ def unscoped_report(text: str) -> bool:
         _SCOPE.search(text)
         or _SEPARATE.search(text)
         or re.search(
-            r"\b(?:from|on|against|using|as of|checkout|branch|tag|ref|commit|"
+            r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
             r"revision|version|fork|HEAD)\b",
             text,
             re.I,
