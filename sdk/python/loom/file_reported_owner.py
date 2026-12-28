@@ -7,7 +7,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import _COMMAND, sentences, simple_report
-from loom.file_scoped_pairs import Result, directories_agree, indexed_class, revision_constraint
+from loom.file_scoped_pairs import Result, directories_agree, indexed_class, restricted_location
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -137,6 +137,37 @@ def _handling(step: Node, tail: list[Node], words: Callable[[str], frozenset[byt
     return Result()
 
 
+def _inputs(
+    value: Node, assignments: list[Node], words: Callable[[str], frozenset[bytes]]
+) -> frozenset[bytes]:
+    """Trace the returned expression through its local assignments, backwards."""
+    start = assignments[0].start_byte if assignments else value.start_byte
+    if len(assignments) > 8 or value.end_byte - start > 1024:
+        return frozenset()
+    names: set[str] = set()
+    fields: set[str] = set()
+
+    def visit(expr: ast.expr) -> None:
+        for part in ast.walk(expr):
+            if isinstance(part, ast.Name):
+                names.add(part.id)
+            elif isinstance(part, ast.Attribute):
+                fields.add(part.attr)
+
+    try:
+        visit(ast.parse(value.text or b"", mode="eval").body)
+        for node in reversed(assignments):
+            match ast.parse(node.text or b"").body:
+                case [ast.Assign([ast.Name(name)], source)] if name in names:
+                    names.remove(name)
+                    visit(source)
+                case _:
+                    return frozenset()
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        return frozenset()
+    return words(" ".join(sorted(fields | names)))
+
+
 def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
     """Keep the returned value separate from other identifiers in the method."""
     empty = Result()
@@ -191,10 +222,13 @@ def returned(body: Node, words: Callable[[str], frozenset[bytes]]) -> Result:
     # Match the tested field or literal key, excluding defaults and comments.
     match check:
         case ast.Attribute(_, field):
-            return Result(operation=guarded.type, condition=words(field))
+            condition = words(field)
         case ast.Call(ast.Attribute(_, "get"), [ast.Constant(str() as key)], []):
-            return Result(operation=guarded.type, condition=words(key))
-    return empty
+            condition = words(key)
+        case _:
+            return empty
+    args = _inputs(guarded, tail[:-1] if guarded == last.named_child(0) else [], words)
+    return Result(operation=guarded.type, condition=condition, inputs=args)
 
 
 class Subject(NamedTuple):
@@ -242,7 +276,8 @@ class Subject(NamedTuple):
             and any(
                 expected <= m.operation
                 and m.returned.operation == operation
-                and tail <= m.body
+                and tail <= m.returned.condition | m.returned.inputs
+                and bool(tail & m.returned.inputs)
                 and bool(tail & m.returned.condition)
                 for m in members
             )
@@ -254,14 +289,18 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
     # even when the question asks about the implementation.
     text = lead
     for name in anchors:
-        text = re.sub(rf"\b{re.escape(name)}\b", "Identifier", text)
+        text, count = re.subn(rf"\b{re.escape(name)}\b", "Identifier", text)
+        if count > 1:
+            return False
     if text.startswith("Identifier "):
         text = "The " + text
     text = re.sub(r"^((?:The|Our|My) Identifier) test ", r"\1 ", text)
     text = re.sub(r"( during (?:a|the) [a-z]+) check\b", r"\1", text)
     return (
         not _OTHER_INTENT.search(text)
-        and not revision_constraint(text)
+        and not restricted_location(
+            re.sub(r"\bin the [a-z]+ contents of\b|\bonly once\b", "", text)
+        )
         and not class_request(re.sub(r"^(?:I|We) (?:noticed|saw|observed) ", "", text))
         and not re.search(
             r"\b(?:target|too|requests?|answers?|includes?|expects?|results?|outputs?)\b",
@@ -273,7 +312,9 @@ def _report(lead: str, anchors: tuple[str, ...]) -> bool:
             text,
             re.I,
         )
-        and not re.search(r"\band\b.*\bIdentifier\b", text, re.I)
+        and not re.search(
+            r"(?:,|\b(?:and|but|or|then|so|yet|plus|also)\b).*\bIdentifier\b", text, re.I
+        )
         and simple_report(text)
         and (
             class_report(text)
@@ -302,7 +343,11 @@ def request(catalog: FileCatalog, query: str) -> Subject | None:
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(question)
         or _SCOPE.search(query)
-        or (relation != "whose" and revision_constraint(clause))
+        or restricted_location(
+            question.replace("only key", "key").removesuffix(" tag")
+            if relation == "whose"
+            else question
+        )
         or re.search(
             r"\b(?:no|none|missing|absent|empty|unless|instead|nor|neither)\b", clause, re.I
         )

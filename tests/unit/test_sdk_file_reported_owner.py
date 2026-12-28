@@ -48,6 +48,10 @@ def _files(owner: str = _OWNER) -> dict[str, str]:
         (_QUERY, _OWNER),
         (_SAVED, _CACHE),
         (_CONTAINER, _CHECK),
+        (
+            _CONTAINER.replace("registered name", "registered tag"),
+            _CHECK.replace("self.name", "self.tag"),
+        ),
         (_QUERY.replace("OrderPage wraps my TaxService", "TaxService wraps my OrderPage"), _OWNER),
     ],
 )
@@ -276,3 +280,41 @@ def test_comments_and_defaults_do_not_establish_the_checked_key(key: str) -> Non
     data = _files(owner)
     local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
     assert local and not local.shortlist(_QUERY, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "OrderPage wraps TaxService but my question covers OrderPage as well.",
+        "OrderPage wraps TaxService, my question covers OrderPage as well.",
+        "OrderPage wraps the TaxService beneath legacy.",
+        "OrderPage wraps the TaxService below legacy.",
+        "OrderPage wraps the TaxService underneath legacy.",
+    ],
+)
+def test_another_target_or_location_in_the_lead_keeps_the_pair(lead: str) -> None:
+    data = _files()
+    c = _catalog(_listing(data))
+    local = c.with_sources(data, expected_commit=_COMMIT)
+    assert local
+    for source in c, local:
+        assert source.shortlist(lead + " " + _ASK, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [("1 + 1", False), ("1 + 1  # discount", False), ("self.amount - bill.discount", True)],
+)
+def test_the_guard_and_its_value_supply_the_inputs(expression: str, expected: bool) -> None:
+    body = _OWNER.replace("bill.coupons", "bill.get('coupons')").replace(
+        "self.amount - bill.discount", expression + "\n        self.audit = bill.discount"
+    )
+    data = _files(body)
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local
+    assert local.shortlist(_QUERY, expected_commit=_COMMIT) == ((_PAIR[1],) if expected else ())
+    data = _files(body.replace("bill.get('coupons')", "bill.coupons"))
+    local = _catalog(_listing(data)).with_sources(data, expected_commit=_COMMIT)
+    assert local and local.shortlist(_QUERY, expected_commit=_COMMIT) == (
+        (_PAIR[1],) if expected else ()
+    )

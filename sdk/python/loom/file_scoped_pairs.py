@@ -196,6 +196,7 @@ class Result(NamedTuple):
     registry: _Words = frozenset()
     transform: _Words = frozenset()
     condition: _Words = frozenset()
+    inputs: _Words = frozenset()
     operation: str = ""
 
 
