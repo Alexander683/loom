@@ -189,39 +189,34 @@ def _source_row(access: str, source: str = "", *, revoked: int = 0) -> dict[str,
 
 
 @pytest.mark.parametrize(
-    ("rows", "shown", "problem"),
+    ("rows", "problem"),
     [
         # `system.grants` lists `GRANT SOURCES ON *.*` as READ and WRITE with no object.
-        (
-            [_source_row("READ"), _source_row("WRITE")],
-            ["GRANT READ, WRITE ON *.* TO u"],
-            "",
-        ),
-        ([_source_row("WRITE")], ["GRANT WRITE ON *.* TO u"], "READ ON REMOTE"),
-        ([_source_row("WRITE", "REMOTE")], ["GRANT WRITE ON REMOTE TO u"], "READ ON REMOTE"),
+        ([_source_row("READ"), _source_row("WRITE")], ""),
+        ([_source_row("WRITE")], "READ ON REMOTE"),
+        ([_source_row("WRITE", "REMOTE")], "READ ON REMOTE"),
         (
             [_source_row("READ"), _source_row("READ", "REMOTE", revoked=1)],
-            ["GRANT READ ON *.* TO u", "REVOKE READ ON REMOTE FROM u"],
             "READ ON REMOTE (narrowed by REVOKE REMOTE ON *.*)",
         ),
         # A revoke of the write half leaves every source readable.
         (
             [_source_row("READ"), _source_row("WRITE"), _source_row("WRITE", "REMOTE", revoked=1)],
-            ["GRANT READ, WRITE ON *.* TO u", "REVOKE WRITE ON REMOTE FROM u"],
             "",
         ),
     ],
 )
 def test_attach_reads_its_cluster_through_a_grant_of_every_source(
-    rows: list[dict[str, Any]], shown: list[str], problem: str
+    rows: list[dict[str, Any]], problem: str
 ) -> None:
-    """The same from `system.grants` and from `SHOW GRANTS FINAL`."""
-    for grants in (
-        cell_catalog.resolve_grants("u", rows, []),
-        cell_catalog.parse_show_grants(shown),
-    ):
-        found = [p for p in cell_catalog.own_problems(grants, TWO, DBS) if "REMOTE" in p]
-        assert found == ([problem] if problem else [])
+    grants = cell_catalog.resolve_grants("u", rows, [])
+    found = [p for p in cell_catalog.own_problems(grants, TWO, DBS) if "REMOTE" in p]
+    assert found == ([problem] if problem else [])
+
+
+def test_a_user_that_only_writes_through_a_source_is_a_writer() -> None:
+    grants = cell_catalog.resolve_grants("u", [_source_row("WRITE", "REMOTE")], [])
+    assert writer_reason(grants, DBS) == "holds REMOTE on *.*"
 
 
 def test_attachs_own_sessions_have_only_its_default_roles() -> None:

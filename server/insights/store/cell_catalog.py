@@ -45,7 +45,8 @@ class Grant:
     """One privilege a user holds: `database` None for a global grant, `table` None for the
     whole database; a `database` ending in `*` is a prefix grant. `revoked` marks a partial
     revoke, which narrows a grant: no grant counts it, and attach's own user refuses one.
-    `write_only` marks `WRITE ON <source>`, whose access is the source: it reads nothing."""
+    `write_only` marks a `system.grants` row of `WRITE ON <source>`, whose access is the
+    source: it reads nothing. `SHOW GRANTS` prints it as it prints `READ ON <source>`."""
 
     access: str
     database: str | None = None
@@ -143,14 +144,7 @@ def parse_show_grants(lines: Iterable[str]) -> list[Grant]:
                 # `READ ON REMOTE` is printed `REMOTE ON *.*`; a newer server may print it
                 # as written.
                 if access in ("READ", "WRITE"):
-                    out.append(
-                        Grant(
-                            target,
-                            grant_option=option,
-                            revoked=revoked,
-                            write_only=access == "WRITE",
-                        )
-                    )
+                    out.append(Grant(target, grant_option=option, revoked=revoked))
                 continue
             out.append(Grant(access, target[0], target[1], option, revoked))
     return out
