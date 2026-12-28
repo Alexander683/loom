@@ -210,7 +210,7 @@ class _MethodActions:
         self.splits: list[file_scoped_pairs.Split] = []
         self.rejections: list[file_scoped_pairs.Rejection] = []
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
-        self.reordered: list[tuple[bytes, _Words]] = []
+        self.reordered: list[file_scoped_pairs.MappingKey] = []
         self.condition_operands: list[_Words] = []
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:

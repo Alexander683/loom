@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_intent import class_subject, sentences, simple_report
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
+    MappingKey,
     directories_agree,
     indexed_class,
     leading,
@@ -62,12 +63,14 @@ _Words = frozenset[bytes]
 _Invocation = tuple[_Words, tuple[_Words, ...]]
 
 
-# The mapping must be identical across methods, even when two
-# field names have the same search terms.
-_Key = tuple[bytes, _Words]
+def _key(field: bytes, name: bytes, words: Callable[[str], _Words]) -> MappingKey:
+    # Stemming helps match plural nouns but can turn HTTPS into HTTP.
+    parts = re.findall(rb"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+[0-9]*|[A-Z]+[0-9]*", name)
+    spellings = frozenset(sha256(part.lower()).digest() for part in parts)
+    return MappingKey(field, words(name.decode()), spellings)
 
 
-def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[bytes, _Words, _Words] | None:
+def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[bytes, _Words, bytes] | None:
     """Find the object tested against a key while iterating over an instance mapping."""
     block = node.parent
     loop = block.parent if block else None
@@ -92,10 +95,10 @@ def key_domain(node: Node, words: Callable[[str], _Words]) -> tuple[bytes, _Word
         or pair[1] != check[2]
     ):
         return None
-    return sha256(source[1]).digest(), words(pair[1].decode()), words(check[1].decode())
+    return sha256(source[1]).digest(), words(pair[1].decode()), sha256(check[1].lower()).digest()
 
 
-def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Key, ...]:
+def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[MappingKey, ...]:
     """Keep the reinserted key separate from the key it is compared against."""
     if node.end_byte - node.start_byte > 512:
         return ()
@@ -108,7 +111,7 @@ def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Key, .
         return ()
     mapping, key = move.groups()
     field = sha256(mapping[5:]).digest() if re.fullmatch(rb"self\.\w+", mapping) else b""
-    evidence = (field, words(key.decode()))
+    evidence = _key(field, key, words)
     # A loop can reinsert keys selected by comparison with a new key.
     # Require the iterator to come from this same mapping.
     statement = node.parent
@@ -133,7 +136,7 @@ def reinserted_keys(node: Node, words: Callable[[str], _Words]) -> tuple[_Key, .
         and selection[1] == items.text
         and selection[3] == mapping
     ):
-        return evidence, (field, words(selection[4].decode()))
+        return evidence, _key(field, selection[4], words)
     return (evidence,)
 
 
@@ -286,24 +289,25 @@ def _moves(
 ) -> bool:
     """A qualifier describes one key or an object tested against that key on the same mapping."""
     noun = frozenset(terms(movement[2]))
-    modifier = frozenset(terms(movement[1] or ""))
-    if not noun or movement[1] and not modifier:
+    modifier = sha256(movement[1].lower().encode()).digest() if movement[1] else None
+    if not noun or movement[1] and not tuple(terms(movement[1])):
         return False
     qualified = (
         {
             (field, key)
             for m in members
             for field, key, domain in m.key_domains
-            if field and key == noun and modifier == domain
+            if key == noun and modifier == domain
         }
         if movement[1] and movement[1].isupper()
         else set()
     )
     return any(
-        noun <= key and (modifier <= key or (field, key) in qualified)
+        noun <= key.terms
+        and (modifier is None or modifier in key.spellings or (key.field, key.terms) in qualified)
         for m in members
         if verb in m.identifiers
-        for field, key in m.reinserted_keys
+        for key in m.reinserted_keys
     )
 
 

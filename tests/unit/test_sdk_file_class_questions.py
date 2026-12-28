@@ -536,12 +536,16 @@ def test_a_modifier_has_to_qualify_the_key_being_moved(obj: str, valid: bool, so
         ("JSON records", True),
     ],
 )
-def test_acronyms_cannot_cross_reinsertions(label: str, valid: bool) -> None:
+@pytest.mark.parametrize("protocols", [False, True])
+def test_acronyms_cannot_cross_reinsertions(label: str, valid: bool, protocols: bool) -> None:
     source = """class MoveStack:
     def move(self, csv_entry, json_record):
         self.entries[csv_entry] = self.entries.pop(csv_entry)
         self.records[json_record] = self.records.pop(json_record)
 """
+    if protocols:
+        source = source.replace("csv", "http").replace("json", "https")
+        label = label.replace("CSV", "HTTP").replace("JSON", "HTTPS")
     files = {**_FILES, _PAIR[1]: source}
     local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
     question = f"Where does MoveStack move older {label} behind the newer one? {_REPORT}"
@@ -573,12 +577,16 @@ def test_an_acronym_can_name_a_value_checked_against_the_same_key(
             if uri.contains({value}):
                 return record
 """
-    files = {**_FILES, _PAIR[1]: source}
+    files = {**_FILES, _PAIR[1]: source.replace("uri", "http")}
     local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
-    question = f"Where does MoveStack move older URI entries behind the newer one? {_REPORT}"
-    assert local and local.shortlist(question, expected_commit=_COMMIT) == (
-        (_PAIR[1],) if valid else ()
-    )
+    assert local
+    for label in ("HTTP", "HTTPS"):
+        question = (
+            f"Where does MoveStack move older {label} entries behind the newer one? {_REPORT}"
+        )
+        assert local.shortlist(question, expected_commit=_COMMIT) == (
+            (_PAIR[1],) if valid and label == "HTTP" else ()
+        )
 
 
 def test_a_formatting_default_can_describe_a_guarded_indent() -> None:
