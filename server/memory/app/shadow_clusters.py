@@ -394,7 +394,8 @@ def _plan(t: _Turn, rows: Mapping[int, int], *, first: int) -> list[domain.SetRu
 
 async def _fill(t: _Turn) -> str | None:
     """Fill the shadow's copy and delete its dead rows; then train, or serve it as one
-    cluster when no label set is large enough to cluster. None once the build went on."""
+    cluster when no label set is large enough to cluster. None once the build went on.
+    A fill the pass's budget cut keeps its cursor only under the build's reset."""
     d = t.detail
     try:
         cursor, ended = await vector_ivf_build.back_fill(
@@ -403,10 +404,14 @@ async def _fill(t: _Turn) -> str | None:
     except Stopped:
         return "waiting"
     d[_CURSOR] = cursor
-    if not ended:
-        return await t.write(vi.CLUSTERING)
-    await vector_ivf_build.delete_dead(t, every=True)
-    if t.env.spent():
+    if ended:
+        await vector_ivf_build.delete_dead(t, every=True)
+    if not ended or t.env.spent():
+        # The walk stamps a start only where it copies rows, so an erasure may have
+        # deleted the build row since: a fill a reset outlived writes back nothing, whose
+        # cursor is a key of the shadow's memories.
+        if not await t.still_asked():
+            return "waiting"
         return await t.write(vi.CLUSTERING)
     _sizes, rows = await t.set_sizes()
     d.pop(_CURSOR, None)
@@ -554,10 +559,8 @@ async def _set_rows(t: _Turn, run: domain.SetRun, rows: int) -> list[dict[str, A
     )
 
 
-# A sampled row's memory key (agent, user, session, key) and the neighbours of a vector
-# as a check measures them: each memory key and its distance.
-FactKey = tuple[str, str, str, str]
-Neighbours = dict[FactKey, float]
+# The neighbours of a vector as a check measures them: each memory key and its distance.
+Neighbours = dict[copy_repo.FactKey, float]
 # A recall check's sampled stored vector: its set and key (`copy_repo.SetKey`) and vector.
 Sampled = tuple[copy_repo.SetKey, list[float]]
 
@@ -567,7 +570,7 @@ def _neighbours(rows: Sequence[Mapping[str, Any]], own: Sequence[str]) -> Neighb
     each with its distance, the sampled row's own key left out."""
     out: Neighbours = {}
     for r in rows:
-        key = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        key = copy_repo.fact_key(r)
         if key == tuple(own):
             continue
         out[key] = float(r["distance"])

@@ -1,29 +1,30 @@
 """How a memory search's fact statement ranks a scope by its vector method
 (`memory_vector_leg`), through fakes of the state, the graph read and ClickHouse.
 
-A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
-a scan named otherwise than the statement reads it; a graph read for a mode that ranks
-by more than the distance, a widened status or type, a readable shadow whose derived
-scope is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass
-half the candidate ceiling or rows past the rescoring bound; a readable shadow's
-clusters read outside the label sets the reader holds there or whole, or a failed read
-of them served; filters or label removals that keep a small share of the
-scope's index rows read through the graph, removals named as filters, a count that
-found no row or failed read as a share, one past its time limit that turns the graph
-off rather than serve it with the filtered candidate count and the scan behind a short
-page, a share counted again for a search that sends the same filters with another
-query, the scope's rows counted again for other filters, a count sent again by searches
-that miss it while it runs, a removals' count that waits for the scope's rows, a count
-or graph read outside its span, or filters counted outside the statement's `WHERE`; a read
-that asks for fewer than four candidates a row, or one past the ceiling, whether its
-page is a standard search's pool or a reranked one, that scans instead of being
-clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, in
-another order than the scan's, or sent with a statement that does not name them; a
-short page of a graph that had more to give served as it is, or noted in `degraded`
-when only the terms every search carries filtered it; the search's other legs held back
-until the plan's reads end; a report that names none of it, or that a supplemental leg
-over the namespace rewrites; a search at a past record time named otherwise than its
-scan, reading a graph, or not saying that a graph would have served the scope.
+A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or a
+scan named otherwise than the statement reads it; a graph read for a mode that ranks by
+more than the distance, a widened status or type, a readable shadow whose derived scope
+is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass half the
+candidate ceiling or rows past the rescoring bound; a readable shadow's clusters read
+outside the label sets the reader holds there or whole, read only once the namespace's
+graph read ended, or kept beside a plan that scans, or a failed read of them served;
+filters or label removals that keep a small share of the scope's index rows read through
+the graph, removals named as filters, a count that found no row or failed read as a
+share, one past its time limit that turns the graph off rather than serve it with the
+filtered candidate count and the scan behind a short page, a share counted again for a
+search that sends the same filters with another query, the scope's rows counted again
+for other filters, a count sent again by searches that miss it while it runs, a
+removals' count that waits for the scope's rows, a count or graph read outside its span,
+or filters counted outside the statement's `WHERE`; a read that asks for fewer than four
+candidates a row, or one past the ceiling, whether its page is a standard search's pool
+or a reranked one, that scans instead of being clamped; a graph's keys ranked from the
+codes, outside the identity `PREWHERE`, in another order than the scan's, or sent with a
+statement that does not name them; a short page of a graph that had more to give served
+as it is, or noted in `degraded` when only the terms every search carries filtered it;
+the search's other legs held back until the plan's reads end; a report that names none
+of it, or that a supplemental leg over the namespace rewrites; a search at a past record
+time named otherwise than its scan, reading a graph, or not saying that a graph would
+have served the scope.
 """
 
 from __future__ import annotations
@@ -374,9 +375,33 @@ async def test_a_readable_shadow_s_clusters_propose_keys_beside_the_graph(
         [(SHADOW, 0), (SHADOW, 3)],
         [],
     )
-    assert "whole" not in read
     assert read["multiplier"] == settings.vector_ivf_codes_multiplier
     assert read["count"] == world["reads"][0]["count"]
+
+
+async def test_a_readable_shadow_s_read_is_sent_beside_the_namespace_s_graph_read(
+    world: dict[str, Any], shadow: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow's read goes out while the namespace's graph read is still out, so it
+    adds no round trip to the plan, and its keys still follow the graph's."""
+    sent = asyncio.Event()
+    graph_read, shadow_read = leg.repo.candidates, leg.copy_repo.shadow_candidates
+
+    async def candidates(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        await asyncio.wait_for(sent.wait(), 1)
+        return await graph_read(org, namespace, **kw)
+
+    async def shadow_candidates(org: str, **kw: Any) -> list[dict[str, Any]]:
+        sent.set()
+        return await shadow_read(org, **kw)
+
+    monkeypatch.setattr(leg.repo, "candidates", candidates)
+    monkeypatch.setattr(leg.copy_repo, "shadow_candidates", shadow_candidates)
+
+    plan = await _plan(_q(label=SHADOW_READER))
+
+    assert (plan.leg.method, plan.leg.skipped) == ("hnsw", None)
+    assert plan.fact_keys == (*KEYS, *SHADOW_KEYS)
 
 
 @pytest.mark.parametrize(
@@ -446,15 +471,16 @@ async def test_a_readable_shadow_leaves_the_namespace_s_share_its_own(
 ) -> None:
     """The namespace's counts read its own heads alone, as its graph holds its own rows:
     a filter that keeps a small share of them is scanned, however many of the shadow's
-    heads it keeps."""
+    heads it keeps, and the keys of the shadow's read sent beside them are dropped."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     ch = _ShadowCH(shadow=(100, 100), kept=5, n=100)
 
     plan = await _plan(_q(user_id="u1", label=SHADOW_READER), ch)
 
     assert (plan.leg.method, plan.leg.skipped) == ("codes_first", vi.SKIP_FILTERED)
-    assert [c[1]["ns"] for c in ch.counts(KEPT)] == [NS]
-    assert world["reads"] == [] and shadow["reads"] == []
+    assert plan.fact_keys is None
+    assert sorted(c[1]["ns"] for c in ch.counts(KEPT)) == sorted([NS, SHADOW, SHADOW])
+    assert world["reads"] == [] and len(shadow["reads"]) == 1
 
 
 @pytest.mark.parametrize(

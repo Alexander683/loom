@@ -144,8 +144,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# A memory key a graph proposes: (agent, user_id, session_id, memory_key).
-FactKey = tuple[str, str, str, str]
 # The modes whose fact statement orders by the vector distance and adds no predicate
 # of its own: the order a graph's candidates serve.
 GRAPH_MODES: Final = frozenset({"semantic", "hybrid", "rrf"})
@@ -196,7 +194,7 @@ class MemoryLegPlan:
     # The scan the leg names while no graph serves it, as the fact statement reads it.
     scan: Method
     # The keys the graph proposed, nearest first; None for the scan.
-    fact_keys: tuple[FactKey, ...] | None = None
+    fact_keys: tuple[copy_repo.FactKey, ...] | None = None
     # The graph gave every candidate asked for: more keys lie past them.
     full: bool = False
     # The probes a clustered read routed and kept, when the scan threshold cut them.
@@ -338,6 +336,11 @@ class ShadowRead(NamedTuple):
     generation: str
 
 
+# The keys a read of a shadow proposes, nearest first, and whether it gave every
+# candidate asked for.
+ShadowKeys = tuple[tuple[copy_repo.FactKey, ...], bool]
+
+
 async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
     """How the request's readable shadow is read beside its namespace's index: None when
     it reads none; `filtered` when it reads rows of another namespace, the label sets of
@@ -346,8 +349,9 @@ async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
     shadow whole: the graph and the copies hold no row of a shadow beside them, and a
     copy row carries no label column, so a whole read's candidates would be the nearest
     rows of every label set, of which the reader may read few; the scan serves.
-    `failed` while this process skips the shadow's reads (`_beside`). Its clusters are
-    loaded only once the namespace's index serves the request (`_beside`)."""
+    `failed` while this process skips the shadow's reads (`_shadow_keys`). Its clusters
+    are loaded only once the namespace's graph or clusters serve the request
+    (`plan_leg`)."""
     label = label_of(q)
     names = label_scope.read_names(label)
     if names == [q.namespace]:
@@ -374,25 +378,22 @@ def _shadow_skip(q: SearchQuery) -> tuple[str, str, str]:
     return (q.org, q.namespace, f"{IVF_SCOPE}{SHADOW_SCOPE}")
 
 
-async def _beside(
+async def _shadow_keys(
     q: SearchQuery,
-    plan: MemoryLegPlan,
     read: ShadowRead,
     where: Sequence[str],
     params: Mapping[str, Any],
     ch: _CHClient,
-) -> MemoryLegPlan:
-    """`plan` with the keys the readable shadow's copy rows of the scope propose beside
-    the namespace's (`ShadowRead`), as many as the shadow's own share asks for
-    (`_shadow_count`), routed by the clusters its `generation` row names, codes first at
-    the multiplier its check settled on; the plan's own when it proposes none. A read
-    that fails is answered by the scan (`failed`), and the shadow is read so for
+) -> ShadowKeys | str:
+    """The keys the readable shadow's copy rows of the scope propose (`ShadowRead`), as
+    many as the shadow's own share asks for (`_shadow_count`), routed by the clusters its
+    `generation` row names, codes first at the multiplier its check settled on, and
+    whether the read gave every candidate asked for; or why the scan serves instead. A
+    read that fails is answered by the scan (`failed`), and the shadow is read so for
     `INDEX_SKIP_SECONDS`."""
-    if plan.fact_keys is None:
-        return plan
     count = await _shadow_count(q, read.shadow, where, params, ch)
     if isinstance(count, str):
-        return _scanned(q, plan.scan, count)
+        return count
     try:
         clusters = await shadow_clusters.clusters_of(
             q.org, read.shadow, model=q.embedding_model, value=read.generation
@@ -419,19 +420,28 @@ async def _beside(
             error_summary(e),
         )
         _skips.put(_shadow_skip(q), True)
-        return _scanned(q, plan.scan, vi.SKIP_FAILED)
-    keys = dict.fromkeys(plan.fact_keys)
-    keys.update(dict.fromkeys(map(_fact_key, rows)))
-    full = plan.full or sum(int(r["n"]) for r in rows) >= count
-    return dataclasses.replace(plan, fact_keys=tuple(keys), full=full)
+        return vi.SKIP_FAILED
+    return tuple(map(copy_repo.fact_key, rows)), sum(int(r["n"]) for r in rows) >= count
+
+
+def _beside(q: SearchQuery, plan: MemoryLegPlan, shadow: ShadowKeys | str) -> MemoryLegPlan:
+    """`plan` with the keys of the shadow's read (`_shadow_keys`) after its own; the
+    plan's own when it proposes none, and the scan when the shadow's read turned to it."""
+    if plan.fact_keys is None:
+        return plan
+    if isinstance(shadow, str):
+        return _scanned(q, plan.scan, shadow)
+    keys, full = shadow
+    merged = tuple(dict.fromkeys((*plan.fact_keys, *keys)))
+    return dataclasses.replace(plan, fact_keys=merged, full=plan.full or full)
 
 
 async def _shadow_count(
     q: SearchQuery, shadow: str, where: Sequence[str], params: Mapping[str, Any], ch: _CHClient
 ) -> int | str:
     """The candidates a read of the shadow asks for: the statement's
-    (`_candidate_count`, whose page a plan with keys already served), raised as a
-    filtered read of the namespace's is (`vi.postfilter_count`) while the request's
+    (`_candidate_count`; its keys join only a plan with keys, whose page served), raised
+    as a filtered read of the namespace's is (`vi.postfilter_count`) while the request's
     filters keep less than all of the shadow's heads of the scope the reader may read
     (`_shadow_share`); or why the scan serves instead (`filtered`), when they keep less
     than `vector_filter_postfilter_min_share` of them or a count failed."""
@@ -517,7 +527,8 @@ async def plan_leg(
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
     request's scope, its readable shadows read beside it (`_beside`). An unreadable
-    state serves the scan."""
+    state serves the scan. The shadow's count and candidate read run beside the
+    namespace's plan, so they add no round trip, and are dropped when that plan scans."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     serves, reason = _graph_state(state)
@@ -528,8 +539,12 @@ async def plan_leg(
     shadow = await _shadow_read(q)
     if isinstance(shadow, str):
         return _scanned(q, scan, shadow)
-    plan = await _indexed(q, state, where, params, scan, ch)
-    return plan if shadow is None else await _beside(q, plan, shadow, where, params, ch)
+    if shadow is None:
+        return await _indexed(q, state, where, params, scan, ch)
+    plan = asyncio.ensure_future(_indexed(q, state, where, params, scan, ch))
+    keys = asyncio.ensure_future(_shadow_keys(q, shadow, where, params, ch))
+    await gather_or_cancel(plan, keys)
+    return _beside(q, plan.result(), keys.result())
 
 
 async def _indexed(
@@ -605,7 +620,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         )
         _skips.put((q.org, q.namespace, q.scope), True)
         return _scanned(q, scan, vi.SKIP_FAILED)
-    keys = tuple(map(_fact_key, rows))
+    keys = tuple(map(copy_repo.fact_key, rows))
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
     return MemoryLegPlan(leg, scan, keys, full)
@@ -714,15 +729,10 @@ async def _clustered(
         )
         _skips.put(skip_key, True)
         return _scanned(q, scan, vi.SKIP_FAILED)
-    keys = tuple(map(_fact_key, rows))
+    keys = tuple(map(copy_repo.fact_key, rows))
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
     return MemoryLegPlan(leg, scan, keys, full, clamped)
-
-
-def _fact_key(r: Mapping[str, Any]) -> FactKey:
-    """The memory key of a candidate row of a graph or a coded copy."""
-    return (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
 
 
 def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:

@@ -705,16 +705,20 @@ async def exact_neighbours(
 
 
 def candidate_key(copy: Copy, row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """What a candidate read proposes: a memory key (agent, user, session, key), or a
-    chunk (session, index, hash)."""
+    """What a candidate read proposes: a memory key (`fact_key`), or a chunk (session,
+    index, hash)."""
     if copy is FACTS:
-        return (
-            str(row["agent"]),
-            str(row["user_id"]),
-            str(row["session_id"]),
-            str(row["memory_key"]),
-        )
+        return fact_key(row)
     return (str(row["session_id"]), int(row["chunk_index"]), str(row["sha"]))
+
+
+# A memory key a graph or a copy proposes: (agent, user_id, session_id, memory_key).
+FactKey = tuple[str, str, str, str]
+
+
+def fact_key(row: Mapping[str, Any]) -> FactKey:
+    """The memory key of a candidate row of a graph or a copy."""
+    return (str(row["agent"]), str(row["user_id"]), str(row["session_id"]), str(row["memory_key"]))
 
 
 async def counts(copy: Copy, org: str, namespace: str, *, model: str) -> dict[str, int]:

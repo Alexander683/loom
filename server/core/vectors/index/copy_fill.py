@@ -52,9 +52,7 @@ FILL_UPTO: Final = (
     "ORDER BY source_uri, chunk_idx LIMIT {n:UInt32})"
 )
 # The set id a filled copy row takes (`copy_set_id`): its source row's label set in a
-# derived shadow, else 0, which an access mirror's audit stamps in the documents' copy.
-# The documents' copy fill and the memory fact copy's fill both stamp a shadow's rows so,
-# from the `namespace` and `label_set_id` columns of the chunk or memory row they copy.
+# derived shadow, else 0, which an access mirror's audit stamps.
 FILL_SET_ID: Final = copy_set_id_sql("namespace", label="label_set_id", other="0")
 # What a fill statement selects its columns from: one row a key of each fillable chunk
 # row of the range whose vector is whole and that has no copy row at its key, a retired

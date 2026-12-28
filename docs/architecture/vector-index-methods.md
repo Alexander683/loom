@@ -715,7 +715,9 @@ and the label sets the reader holds there (`access_sets.shadow_ranges`), each cl
 set within its fresh tier, its emptied clusters and the clusters nearest the query
 (`shadow_clusters.routed`), codes first at the multiplier its check settled on, and the
 fact statement ranks every key's rows of both namespaces under its label condition,
-which decides. Each side's filter share is its own: the namespace's counts read its own
+which decides. The shadow's counts and read go out beside the namespace's own, so they
+add no round trip, and their keys are dropped when the namespace's plan turns to the
+scan. Each side's filter share is its own: the namespace's counts read its own
 heads, and the shadow's read asks for the candidates the share of its readable heads the
 request's filters keep calls for, below `vector_filter_postfilter_min_share` the scan.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow

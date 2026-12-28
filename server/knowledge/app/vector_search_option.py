@@ -584,11 +584,11 @@ def _ivf_build(
 
 async def _document_set_rows(org: str, namespace: str) -> tuple[int, dict[int, int]]:
     """The live chunks of the namespace's derived shadow at the serving model, which a
-    scan of it ranks, and its copy rows of each label set, set 0 among them."""
-    shadow, model = shadow_of(namespace), get_embedder().model_name
+    scan of it ranks (`_shadow_rows`), and its copy rows of each label set, set 0 among
+    them."""
     rows, sizes = await asyncio.gather(
-        repo.live_chunks(org, shadow, model=model),
-        copy_repo.set_sizes(org, shadow, model=model),
+        _shadow_rows(org, namespace, "documents"),
+        copy_repo.set_sizes(org, shadow_of(namespace), model=get_embedder().model_name),
     )
     return rows, {set_id: sum(by.values()) for set_id, by in sizes.items()}
 

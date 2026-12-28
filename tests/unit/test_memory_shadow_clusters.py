@@ -28,8 +28,8 @@ scope's centroids, or an open window or an earlier request that drops them; a pr
 before no read routes by what it deletes; a failed build begun again before its retry
 period, or a ready one that names no generation left as it is; an hourly look that
 misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
-and a check's end or a purge that writes its recall reference back, or a cut check
-whose reset moved that writes the row at all.
+and a check's end or a purge that writes its recall reference back, or a cut check or
+fill whose reset moved that writes the row at all.
 """
 
 from __future__ import annotations
@@ -1186,3 +1186,38 @@ async def test_a_check_the_budget_cut_keeps_its_reference_only_under_the_build_s
     assert all(app.RECALL_REFERENCE not in written for _v, written, _s in world.writes)
     assert got == (vi.READY if asked else "waiting")
     assert bool(world.named) == asked
+
+
+@pytest.mark.parametrize("asked", [True, False])
+@pytest.mark.parametrize("ended", [False, True], ids=["walk-cut", "deletes-cut"])
+async def test_a_fill_the_budget_cut_keeps_its_cursor_only_under_the_build_s_reset(
+    monkeypatch: pytest.MonkeyPatch, ended: bool, asked: bool
+) -> None:
+    """A fill cut by the pass's budget, in its walk or in the deletes of dead rows after
+    it, keeps its cursor in the build row for the next pass. The walk stamps a start only
+    where it copies rows, so one that a reset outlived writes nothing back: the cursor is
+    a key of the shadow's memories, and an erasure may have deleted the row."""
+    world = _Build(monkeypatch)
+    world.asked = asked
+    deletes: list[bool] = []
+
+    async def back_fill(t: Any, after: str, *, value: str) -> tuple[str, bool]:
+        return "bot/u-1/-/deploy_window", ended
+
+    async def delete_dead(t: Any, *, every: bool) -> int:
+        deletes.append(every)
+        t.env.spent = lambda: True
+        return 0
+
+    monkeypatch.setattr(vector_ivf_build, "back_fill", back_fill)
+    monkeypatch.setattr(vector_ivf_build, "delete_dead", delete_dead)
+
+    got = await app._fill(_turn({"reset": RESET}, reset=RESET))
+
+    assert deletes == ([True] if ended else [])
+    if asked:
+        ((value, written, stamp),) = world.writes
+        assert got == value == vi.CLUSTERING and stamp == ()
+        assert written[app._CURSOR] == "bot/u-1/-/deploy_window"
+    else:
+        assert (got, world.writes) == ("waiting", [])
