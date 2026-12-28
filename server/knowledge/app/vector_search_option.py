@@ -88,7 +88,7 @@ that replica holds the graph loaded (`replicas`, from the build's warm-ups:
 `server/core/vectors/index/warm.py`), and a ready graph some replica has not loaded is
 in phase `warming`; a host name is deployment data, so only a platform admin reads it,
 and anyone else the replica's place in host-name order. It names the index table the
-graph is in (`table`), and to a platform admin that table's active parts against the
+graph is in (`table`), and to a platform admin that table's active parts against its
 part budget (`part_budget`), or for a namespace not placed yet those of the table it
 would take. A move off the graph names the table of the graph it keeps serving until
 that graph stops serving. Clusters that follow the class default are no build's, and
@@ -288,11 +288,11 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
     """`facts` for the documents class: the part refusal of `chosen`, where the
     namespace's index is or a new placement of it would go, None when it could not be
-    read."""
+    read, and the part budget of the tables it read."""
     if chosen is None:
         return facts._replace(part_refusal=None)
-    service = budget.service_part_budget() if chosen.service_parts is not None else 0
-    return facts._replace(part_refusal=chosen.limit, service_part_budget=service)
+    limit = max(chosen.budgets.values(), default=facts.part_budget)
+    return facts._replace(part_refusal=chosen.limit, part_budget=limit)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -352,14 +352,12 @@ async def _part_budget(
     parts = None if chosen is None else chosen.parts.get(table)
     if parts is None:
         parts = await _read("vector index parts", budget.table_parts(DOCUMENT_INDEX, table))
+    limit = await reads.part_budget(table)
     share = await reads.parts_share(table)
-    if parts is None or share is None:
+    if parts is None or limit is None or share is None:
         return None
     return VectorPartBudget(
-        table=table.removeprefix("loom."),
-        parts=parts,
-        budget=settings.vector_index_part_budget,
-        share=share,
+        table=table.removeprefix("loom."), parts=parts, budget=limit, share=share
     )
 
 
@@ -563,7 +561,6 @@ async def _graph(
         "detail_facts": {
             "limit": limit,
             "recall": built.get("checked_recall"),
-            "service": vi.SERVICE_PARTS in index.detail,
         },
         "progress": progress,
         "recall": _recall(built.get("checked_recall")),
@@ -809,7 +806,6 @@ async def _scope(
         setting=thresholds.setting(cls),
         read=facts.get("read", ""),
         deletes=facts.get("deletes", ""),
-        service=facts.get("service", False),
     )
     return ScopeStatus(
         scope=scope,
@@ -975,9 +971,9 @@ async def _scopes(
 @dataclass
 class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
-    unread, and the deployment states that refuse a method and the org's parts of a
-    graph table, each read once when first asked for: an answer with no documents scope
-    and a change that asks for no graph or clusters read none."""
+    unread, and the deployment states that refuse a method and the org's parts and the
+    part budget of a graph table, each read once when first asked for: an answer with no
+    documents scope and a change that asks for no graph or clusters read none."""
 
     org: str
     namespace: str
@@ -986,6 +982,15 @@ class _AdminReads:
     _chosen: placement.Placement | None = None
     _chose: bool = False
     _org_parts: dict[str, int | None] = field(default_factory=dict)
+    _budgets: dict[str, int | None] = field(default_factory=dict)
+
+    async def part_budget(self, table: str) -> int | None:
+        """The part budget of the documents graph table `table` (`budget.part_budget`),
+        read once; None when unread."""
+        if table not in self._budgets:
+            reading = budget.table_budget(DOCUMENT_INDEX, table)
+            self._budgets[table] = await _read("vector index part budget", reading)
+        return self._budgets[table]
 
     async def parts_share(self, table: str) -> float | None:
         """The share of the org's part allowance in the documents graph table `table`
@@ -994,10 +999,10 @@ class _AdminReads:
             reading = budget.org_parts(DOCUMENT_INDEX, table, self.org)
             self._org_parts[table] = await _read("vector index parts", reading)
         mine = self._org_parts[table]
-        if mine is None:
+        limit = await self.part_budget(table)
+        if mine is None or limit is None:
             return None
-        limit, share = settings.vector_index_part_budget, settings.vector_index_parts_per_org_max
-        return rules.parts_share(limit, share, mine)
+        return rules.parts_share(limit, settings.vector_index_parts_per_org_max, mine)
 
     async def chosen(self, docs: _Documents) -> placement.Placement | None:
         """Where a set of a graph keeps the namespace's index (`_kept_table`), or else
@@ -1113,7 +1118,8 @@ async def _dry_run(
     by the rows of both scopes, which the namespace's one coded copy takes
     (`vector_index_build.copy_rows`), and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
-    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
+    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. The
+    table whose parts it counts gives the part budget too (`budget.part_budget`). A
     cleared override whose class default is a graph or clusters costs the class's scan,
     which reads the scope (`reference.unbuilt_default`), but where it leaves the
     documents default's graph asked for, or the namespace's graph that fills the scope's
@@ -1127,6 +1133,7 @@ async def _dry_run(
     dims = docs.dims if docs is not None else get_embedder().dim
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
+    part_table = ""
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
@@ -1147,11 +1154,13 @@ async def _dry_run(
                 own_parts = int(own["parts"])
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
-        if counted is None:
-            counted = await budget.parts_used(graph.removeprefix("loom."))
-        table_parts = counted
+        part_table = graph.removeprefix("loom.")
+        table_parts = counted if counted is not None else await budget.parts_used(part_table)
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
-        table_parts = await budget.parts_used(copy.removeprefix("loom."))
+        part_table = copy.removeprefix("loom.")
+        table_parts = await budget.parts_used(part_table)
+    limit = settings.vector_index_part_budget
+    part_budget = await budget.part_budget(part_table) if part_table else limit
     memory = cls == "memory"
     scope = reference.Scope(
         cls=cls,
@@ -1177,7 +1186,7 @@ async def _dry_run(
         scope,
         budget=held,
         platform_admin=_platform(),
-        part_budget=settings.vector_index_part_budget,
+        part_budget=part_budget,
         min_chunks=settings.knowledge_vector_index_min_chunks,
         scan_rows=thresholds.scan_rows(cls),
         scan_setting=thresholds.setting(cls),
