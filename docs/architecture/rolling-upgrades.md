@@ -25156,7 +25156,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `derived` row lists the scope after the whole namespace, as N-1 lists it; the
       mixed-version gate does not check this rule.
 
-1010. **`memory.record.query` and `memory.record.history` are served for an audience that
+1011. **`memory.record.query` and `memory.record.history` are served for an audience that
       narrows the read** (no migration; no wire field added or removed). N serves them for
       such an audience: the records, and versions, written for no one user that both the
       caller and the audience read, with those of the label sets the caller reads and the
