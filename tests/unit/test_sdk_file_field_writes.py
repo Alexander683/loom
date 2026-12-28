@@ -234,6 +234,8 @@ def test_helper_must_move_the_same_lookup_result_and_delete_its_old_key(old, new
         {"pair": ("xml_writer.go", "other/reserve.go")},
         {"writer": "//go:build linux\n\n" + _WRITER},
         {"helper": "// +build unix\n\n" + _HELPER},
+        {"helper": "//\u00a0+build linux\n\n" + _HELPER},
+        {"writer": "//\u2003+build linux\n\n" + _WRITER},
         {"extra": {"reserve_windows.go": _HELPER}},
         {"helper": _HELPER.replace("package records", 'package records\nimport "C"\nvar _ C.int')},
         {

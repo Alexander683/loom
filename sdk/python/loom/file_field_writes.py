@@ -502,7 +502,7 @@ def sites(
             variants = frozenset(
                 path
                 for path, source in package.items()
-                if _constrained(path) or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
+                if _constrained(path) or re.search(r"//[^\S\n]*(?:go:build|\+build)\b", source)
             )
             packages[directory] = go_loader(
                 catalog, package, variants=variants, builtins=("make", "len", "delete", "string")
