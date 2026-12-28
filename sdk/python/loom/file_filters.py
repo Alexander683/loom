@@ -193,9 +193,13 @@ def filter_owners(root: Node) -> frozenset[str]:
         if item.type == "function_declaration":
             owners[_child(item, "name")] += 1
     for node, writing in _uses([root]):
-        # In a script, this can be the global object or an alias for it.
-        if not module and node.type == "this":
-            return frozenset()
+        if not module:
+            # Scripts can expose globals via this and promote a block
+            # function to the surrounding scope under legacy semantics.
+            if node.type == "this":
+                return frozenset()
+            if node.type == "function_declaration" and node.parent != root:
+                owners.pop(_child(node, "name"), None)
         if node.type in (
             "identifier",
             "shorthand_property_identifier_pattern",

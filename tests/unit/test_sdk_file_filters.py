@@ -184,6 +184,14 @@ def test_script_globals_can_be_replaced_through_this(statement: str) -> None:
     assert not _check(_REPORT, source, prefix=statement + "\n")
 
 
+def test_a_block_function_can_replace_a_script_declaration() -> None:
+    source = _SOURCE.removeprefix("export ")
+    prefix = "if (true) { function collectHandlers(value) { return value } }\n"
+    assert not _check(_REPORT, source, prefix=prefix)
+    assert _check(_REPORT, source, prefix=prefix.replace("collectHandlers", "other")) == (_PATH,)
+    assert _check(_REPORT, prefix=prefix) == (_PATH,)
+
+
 def test_a_class_can_still_use_this_in_a_module() -> None:
     prefix = "class Box { get current() { return this } }\n"
     assert _check(_REPORT, prefix=prefix) == (_PATH,)
