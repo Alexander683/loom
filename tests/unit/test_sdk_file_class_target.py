@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -428,11 +429,19 @@ def test_a_class_request_that_needs_a_source_check_keeps_that_check() -> None:
     assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
 
 
-@pytest.mark.parametrize("kind", ["constructor", "conflict"])
-def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
+def _java_rows() -> list[dict[str, Any]]:
     rows, _ = _evidence(_DATA)
     for row in rows:
         row["path"] = row["path"].replace(".py", ".java")
+        cls, member = row["declarations"]
+        member["qualified_name"] = cls["qualified_name"] + "." + member["name"]
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["constructor", "conflict"])
+def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
+    rows = _java_rows()
+    for row in rows:
         cls, method = row["declarations"]
         cls["end_line"] = row["loc"] = 6
         row["declarations"].append(
@@ -534,9 +543,7 @@ def test_a_comparison_needs_the_class_equality_method(method: str) -> None:
 
 @pytest.mark.parametrize("method", ["equals", "loadBalance"])
 def test_an_equality_method_can_use_java_member_names(method: str) -> None:
-    rows, _ = _evidence(_DATA)
-    for row in rows:
-        row["path"] = row["path"].replace(".py", ".java")
+    rows = _java_rows()
     cls, member = rows[1]["declarations"]
     member.update(name=method, qualified_name=cls["qualified_name"] + "." + method)
     query = (
@@ -546,4 +553,33 @@ def test_an_equality_method_can_use_java_member_names(method: str) -> None:
     paths = _catalog(rows).shortlist(query, expected_commit=_PIN)
     assert paths == (
         ("src/west.java",) if method == "equals" else ("src/east.java", "src/west.java")
+    )
+
+
+@pytest.mark.parametrize("kind", ["function", "method", "class"])
+def test_an_enclosing_declaration_rules_out_a_direct_equality_method(kind: str) -> None:
+    rows = _java_rows()
+    owner, member = rows[1]["declarations"]
+    rows[1]["loc"] = owner["end_line"] = 9
+    member.update(
+        name="equals", qualified_name=owner["qualified_name"] + ".equals", start_line=5, end_line=5
+    )
+    # A method returning an anonymous object can contain another equals.
+    rows[1]["declarations"].append(
+        {
+            **member,
+            "name": "token",
+            "kind": kind,
+            "qualified_name": owner["qualified_name"] + ".token",
+            "start_line": 3,
+            "end_line": 7,
+        }
+    )
+    query = (
+        "Two entries in a collection of TicketLog events differ only in price. "
+        "Which file contains the AccountData comparison that can treat them as equal?"
+    )
+    assert _catalog(rows).shortlist(query, expected_commit=_PIN) == (
+        "src/east.java",
+        "src/west.java",
     )

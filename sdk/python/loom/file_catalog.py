@@ -136,21 +136,32 @@ def _class_observation(text: str, name: str) -> bool:
     )
 
 
-def _equality_method(catalog: FileCatalog, name: str) -> bool:
+def _equality_method(catalog: FileCatalog, owner: _Declaration) -> bool:
     """A type being checked can also be an argument at a different use site."""
-    owner = next((d for d in catalog._matches(name) if d.kind == "class"), None)
-    if not owner:
-        return False
     if owner.path.endswith(".py"):
         method = "__eq__"
     elif owner.path.endswith(".java"):
         method = "equals"
     else:
         return False
-    return indexed_method(owner, method, catalog._owners.get(method, ())) is not None
+    candidate = indexed_method(owner, method, catalog._owners.get(method, ()))
+    if not candidate:
+        return False
+    # A declaration in an anonymous class can share the outer class
+    # name in the listing. A second enclosing scope rules it out.
+    return not any(
+        other is not candidate
+        and other is not owner
+        and other.path == owner.path
+        and other.start <= candidate.start <= candidate.end <= other.end
+        for rows in catalog._owners.values()
+        for other in rows
+    )
 
 
-def _one_class(catalog: FileCatalog, parts: tuple[Sentence, ...], names: tuple[str, ...]) -> bool:
+def _one_class(
+    catalog: FileCatalog, owner: _Declaration, parts: tuple[Sentence, ...], names: tuple[str, ...]
+) -> bool:
     """The first name can describe an observation about the second class."""
     if len(parts) != 2 or parts[0].asked or not parts[1].asked:
         return False
@@ -208,7 +219,7 @@ def _one_class(catalog: FileCatalog, parts: tuple[Sentence, ...], names: tuple[s
         )
         # "The Widget check" could be a type test anywhere. Narrow a
         # comparison only when the requested type owns the equality method.
-        if not match or not _equality_method(catalog, names[1]):
+        if not match or not _equality_method(catalog, owner):
             return False
         action = match[1]
     # A transfer of data can specify when the operation runs. Other
@@ -390,14 +401,14 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
-    def _class_owner(self, name: str) -> bool:
+    def _class_owner(self, name: str) -> _Declaration | None:
         # A Java constructor shares the class name and has its own row.
         rows = self._matches(name)
         owners = [r for r in rows if r.kind == "class"]
         if len(owners) != 1 or not owners[0].qualified.endswith("::" + name):
-            return False
+            return None
         owner = owners[0]
-        return all(
+        if not all(
             r is owner
             or (
                 owner.path.endswith(".java")
@@ -406,7 +417,9 @@ class FileCatalog:
                 and owner.start < r.start <= r.end <= owner.end
             )
             for r in rows
-        )
+        ):
+            return None
+        return owner
 
     def _unresolved_definitions(
         self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
@@ -539,8 +552,9 @@ class FileCatalog:
             if (
                 paths
                 and len(named) == 2
-                and all(self._class_owner(name) for name in anchors)
-                and _one_class(self, parts, anchors)
+                and self._class_owner(anchors[0])
+                and (subject := self._class_owner(anchors[1]))
+                and _one_class(self, subject, parts, anchors)
             ):
                 return _locations(original, paths[1:])
             return paths
