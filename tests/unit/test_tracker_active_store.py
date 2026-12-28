@@ -349,6 +349,32 @@ async def test_a_look_up_that_finds_nothing_refuses_every_later_reader_of_its_so
     assert await _source().reads_loom()
 
 
+async def test_readers_gathered_on_one_source_wait_for_its_one_look_up(
+    registry, monkeypatch
+) -> None:
+    """Readers gathered on a source whose namespace the snapshot lacks wait for one look-up:
+    the registry is refreshed once, and each reader is refused."""
+    registry_sources.reset_for_tests([])
+    registry.row = None
+    recorded = registry_sources.refresh_db_sources
+    reached, held = asyncio.Event(), asyncio.Event()
+
+    async def refresh_held(*, force: bool = False, ch: Any | None = None) -> Any:
+        reached.set()
+        await held.wait()
+        return await recorded(force=force, ch=ch)
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    s = _source()
+    readers = [asyncio.create_task(s.token_stats(tl.ORG, tl.NAMESPACE)) for _ in range(3)]
+    await asyncio.wait_for(reached.wait(), 1)
+    held.set()
+    refused = await asyncio.gather(*readers, return_exceptions=True)
+    assert len(refused) == 3 and all(isinstance(e, TrackerUnavailable) for e in refused)
+    assert all("is not a configured tracker namespace" in str(e) for e in refused)
+    assert registry.refreshes == [False] and registry.point_reads == []
+
+
 async def test_the_kill_switch_is_read_at_every_bind_and_its_refusal_is_not_kept(
     registry, monkeypatch
 ) -> None:
