@@ -218,6 +218,11 @@ def _actions(query: str, terms: _Terms) -> tuple[_Action, _Action] | None:
     left, right = _action(pair.first, terms), _action(pair.second, terms)
     if not left or not right or not (left.words - right.words and right.words - left.words):
         return None
+    # Only the caller collects. Only the constructed class can wrap a value.
+    if isinstance(left.verb, _Guard) and left.verb.operation == "wrap":
+        return None
+    if isinstance(right.verb, _Guard) and right.verb.operation != "wrap":
+        return None
     return left, right
 
 
@@ -284,15 +289,41 @@ def _after_setup(fn: ast.FunctionDef) -> tuple[set[str], list[ast.stmt]]:
     return lists, []
 
 
-def _wrapped(fn: ast.FunctionDef) -> _Guard | None:
+def _type_parameters(cls: ast.ClassDef, fn: ast.FunctionDef) -> set[str]:
+    if sys.version_info >= (3, 12):
+        return {getattr(p, "name", "") for p in (*cls.type_params, *fn.type_params)}
+    return set()
+
+
+def _tested_field(term: ast.expr, hidden: frozenset[str]) -> str:
+    # A field inside a tuple or generator need not affect its truth value.
+    match term:
+        case ast.Compare(
+            value, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], [ast.Constant() | ast.Name()]
+        ):
+            return _attr(value)
+        case ast.Call(ast.Name("isinstance"), [value, ast.Name(kind)], []) if (
+            kind in _COLLECTIONS and hidden.isdisjoint(("isinstance", kind))
+        ):
+            return _attr(value)
+        case ast.UnaryOp(ast.Not(), value):
+            return _attr(value)
+    return _attr(term)
+
+
+def _wrapped(
+    member: tuple[ast.ClassDef, ast.FunctionDef], module: frozenset[str]
+) -> tuple[_Guard, ...]:
+    cls, fn = member
     _, steps = _after_setup(fn)
     match steps:
         case [ast.If(test, [yes], [no])] | [ast.If(test, [yes], []), no]:
-            if _bindings(fn)["self"] != 1 or any(
-                isinstance(n, ast.BoolOp) and isinstance(n.values[-1], ast.Constant)
-                for n in ast.walk(test)
-            ):
-                return None
+            checks = test.values if isinstance(test, ast.BoolOp) else [test]
+            local = _bindings(fn)
+            hidden = module.union(local, _type_parameters(cls, fn))
+            tested = {_tested_field(term, hidden) for term in checks}
+            if not all(tested) or len(tested) != len(checks) or local["self"] != 1:
+                return ()
             for plain, wrapped in ((yes, no), (no, yes)):
                 match plain, wrapped:
                     case ast.Return(v), ast.Return(ast.Dict([key], [value])) if v and key:
@@ -302,10 +333,10 @@ def _wrapped(fn: ast.FunctionDef) -> _Guard | None:
                             and field
                             and item != field
                             and _attr(value) == item
-                            and any(_attr(part) in (item, field) for part in ast.walk(test))
+                            and tested <= {item, field}
                         ):
-                            return _Guard("wrap", _operand(item), _operand(field))
-    return None
+                            return (_Guard("wrap", _operand(item), _operand(field)),)
+    return ()
 
 
 def _collection(node: ast.If) -> tuple[str, str, str] | None:
@@ -355,7 +386,14 @@ def _kept(
         return
     step, following = steps[:2]
     match step:
-        case ast.For(_, ast.Name() | ast.Attribute(ast.Name()), [only], []):
+        case ast.For(_, ast.Attribute(ast.Name("self")), [only], []):
+            step = only
+        case ast.For(_, ast.Name(source), [only], []):
+            # A local initializer can leave the loop with nothing to visit.
+            if bound[source] != 1 or not any(
+                isinstance(a, ast.arg) and a.arg == source for a in ast.iter_child_nodes(fn.args)
+            ):
+                return
             step = only
     caught = ""
     if isinstance(step, ast.Try):
@@ -417,7 +455,7 @@ def _method(
     terms: _Terms,
     guards: frozenset[str],
     target: str = "",
-    kept: tuple[_Guard, ...] = (),
+    facts: tuple[_Guard, ...] = (),
 ) -> _Method | None:
     """Match the verb separately so opposite operations on the same objects cannot agree."""
     pending: list[ast.AST] = list(fn.body)
@@ -469,9 +507,7 @@ def _method(
     verbs: set[bytes | _Guard] = {word for name in operations if (word := next(terms(name), b""))}
     if any(name.lstrip("_").partition("_")[0] == "merge" for name in operations):
         verbs.update(terms("combine"))
-    verbs.update(kept)
-    if not target and (guard := _wrapped(fn)):
-        verbs.add(guard)
+    verbs.update(facts)
     return _Method(
         frozenset(verbs),
         frozenset(term for word in identifiers for term in terms(word)),
@@ -544,9 +580,7 @@ def sites(
         ):
             continue
         cls, fn = member
-        hidden = bindings(fn).keys() | origin.redirected
-        if sys.version_info >= (3, 12):
-            hidden.update(getattr(p, "name", "") for p in (*cls.type_params, *fn.type_params))
+        hidden = bindings(fn).keys() | origin.redirected | _type_parameters(cls, fn)
         if target.name in hidden:
             continue
         kept = tuple(_kept(fn, target.name, bindings(fn), hidden | here.keys()))
@@ -554,12 +588,17 @@ def sites(
         if not caller:
             continue
         if target not in methods:
+            module = (frozenset(there) | destination.redirected) & (_COLLECTIONS | {"isinstance"})
             methods[target] = tuple(
                 method
                 for row in rows
                 if row.name not in destination.redirected
                 and (body := _member(trees[target.path], target, row, bindings=bindings))
-                and (method := _method(body[1], terms, destination.guards))
+                and (
+                    method := _method(
+                        body[1], terms, destination.guards, facts=_wrapped(body, module)
+                    )
+                )
             )
         found.append(Site(site, caller, methods[target], _base(cls, catalog) if kept else b""))
     return tuple(found)

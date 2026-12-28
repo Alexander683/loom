@@ -352,8 +352,9 @@ The first exception handler must append the checked value on one
 branch and extend the same local list on the other. The next statement
 must pass the list to `Ledger` directly or under a nonempty check.
 Other uses of the list rule out this match. A method on `Ledger` must
-return the entries either directly or under that key. Use the exact
-words in the list, value and key names, with spaces for underscores.
+return the entries either directly or under that key. Use one word
+for the list name. Each of the key and value names can have one or
+two words. Write a space for an underscore and keep the exact spelling.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does

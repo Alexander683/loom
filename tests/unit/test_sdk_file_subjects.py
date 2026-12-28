@@ -772,6 +772,10 @@ def test_only_the_requested_operation_type_and_operands_count(old: str, new: str
             "if tasks:\n            return None\n        else:\n            return {}\n        receipts = []",
         ),
         ("self.batch_number is None", "(self := other).batch_number is None"),
+        ("def store(self):", "def store(self):\n        list = None"),
+        ("def store(self):", "def store(self, isinstance):"),
+        ("class Ledger(", "isinstance = None\nclass Ledger("),
+        ("class Ledger(", "class Ledger[list]("),
         ("self.batch_number is None", "any(self.batch_number for self in items)"),
         ("receipts", "receipts2"),
         ("batch_number", "batch_number2"),
@@ -1004,3 +1008,80 @@ def test_wrapping_roles_are_distinct_even_when_the_words_share_roots(value: str,
     assert not local.shortlist(
         _BOTH.replace(operation, f"{field} under {item}"), expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "decide whether to wrap entries under a batch number",
+            "keep a list of receipts intact when collecting exceptions",
+        ),
+        ("decide whether to wrap entries under a batch number", "store the invoice balance"),
+        ("dispatch the transfer payload", "keep a list of receipts intact"),
+        (
+            "dispatch the transfer payload",
+            "keep a list of receipts intact when collecting exceptions",
+        ),
+    ],
+)
+def test_unavailable_guarded_roles_do_not_read_the_checkout(first: str, second: str) -> None:
+    read = Mock(return_value=_files(_COLLECT, _WRAP))
+    local = _catalog(_listing(_COLLECT, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    question = f"Where does Courier {first} and where does Ledger {second}?"
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["pending = []", "pending = {}", "pending = ''", "pending = []\n        tasks = pending"],
+)
+def test_a_local_empty_iterable_cannot_supply_a_collection(setup: str) -> None:
+    name = "tasks" if "tasks =" in setup else "pending"
+    first = _COLLECT.replace("for task in tasks:", f"{setup}\n        for task in {name}:")
+    ast.parse(first)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "(self.entries for item in ())",
+        "(self.batch_number,)",
+        "[self.entries]",
+        "self.entries or (self.batch_number,)",
+        "self.entries is self.entries",
+        "self.batch_number or not self.batch_number",
+    ],
+)
+def test_an_attribute_alone_cannot_make_a_constant_condition_a_decision(condition: str) -> None:
+    second = _WRAP.replace(
+        "self.batch_number is None and isinstance(self.entries, list)", condition
+    )
+    ast.parse(second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("collect", [False, True])
+def test_a_guarded_operation_can_pair_with_an_ordinary_action(collect: bool) -> None:
+    if collect:
+        first, second = _COLLECT, _SECOND
+        question = (
+            _BOTH.split(" and where")[0] + " and where does Ledger store the invoice balance?"
+        )
+    else:
+        first, second = _FIRST, _WRAP
+        question = (
+            "Where does Courier dispatch the transfer payload and where "
+            + _BOTH.split(" and where ")[1]
+        )
+    files = _files(first, second)
+    local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
