@@ -358,6 +358,10 @@ def test_named_inputs_cannot_include_terms_from_the_accessor(source: str, prefix
         "self.cache, self.other = None, None",
         "first, [self.cache] = 0, [None]",
         'setattr(self, "cache", None)',
+        'self.__setattr__("cache", None)',
+        'object.__setattr__(self, "cache", None)',
+        'self.__dict__["cache"] = None',
+        'vars(self)["cache"] = None',
     ],
 )
 @pytest.mark.parametrize("receiver", ["self", "obj"])
