@@ -620,7 +620,7 @@ def test_the_journal_files() -> None:
         "498_label_items_gone.sql",
         "499_turn_per_item_gate.sql",
         "500_tracker_link_tables_gate.sql",
-        "500_decision_mining_compare_keys.sql",
+        "501_decision_mining_compare_keys.sql",
     ]
 
 
