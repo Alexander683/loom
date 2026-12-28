@@ -28,7 +28,10 @@ _SOURCE = {
 
 
 def _catalog(
-    sources: dict[str, str], links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),)
+    sources: dict[str, str],
+    links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),),
+    *,
+    kind: str = "calls",
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
@@ -71,7 +74,7 @@ def _catalog(
             )
         )
     for a, b, c, d in links:
-        files[a]["links"].append([b, c, d, "calls"])
+        files[a]["links"].append([b, c, d, kind])
     result = from_files(
         "main",
         "code-parcel",
@@ -858,6 +861,8 @@ def test_link_a_default_to_its_assignment(sources: dict[str, str], query: str) -
     [
         (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "receipt.payload"),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice\n    return receipt"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "raise ValueError()\n    return receipt"),
         (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "receipt.style = None\n    return receipt"),
         (_FORMAT, _DEFAULT_VALUE, 1, "parse(headers)", "parse(other)"),
         (_FORMAT, _DEFAULT_VALUE, 1, "media, attrs", "attrs, media"),
@@ -927,6 +932,8 @@ def test_a_literal_alone_cannot_verify_a_call(
         ),
         _SETTING.replace("audit", "debug"),
         _SETTING.replace("ORDER_TRACE", "order_trace"),
+        _SETTING.replace("ORDER_TRACE", "APP-ORDER_TRACE"),
+        _SETTING.replace("=1", "=1-disabled"),
         _SETTING.replace("ORDER_TRACE", "INVOICE_TRACE"),
         _SETTING.replace("caller", "sender"),
         _SETTING.replace("read,", "read in another file,"),
@@ -1008,3 +1015,13 @@ def test_the_parsed_value_can_come_from_a_guarded_header() -> None:
         read.replace("parse(raw)", "parse(another)"),
     ):
         _check({**_FORMAT, _FILES[1]: wrong}, _DEFAULT_VALUE, ())
+
+
+@pytest.mark.parametrize("query", [_SETTING, _DEFAULT_VALUE])
+def test_an_inheritance_link_cannot_supply_a_default(query: str) -> None:
+    catalog = _catalog(
+        {_FILES[0]: "class Credit(Entry): pass\n", _FILES[1]: "class Entry: pass\n"},
+        kind="inherits",
+    )
+    assert len(catalog._links) == 1
+    assert not catalog.source_paths_for(query, expected_commit=_REV)

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 # A literal can be more informative than a method name. Match it in the
 # expression that determines the value, not in the surrounding documentation.
 _LITERAL = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+")
-_SETTING = re.compile(r"\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)=(?:[a-zA-Z0-9]+)\b")
+_SETTING = re.compile(r"(?<!\S)([A-Z][A-Z0-9]*_[A-Z0-9_]+)=[a-zA-Z0-9]+(?= |,|$)")
 _MEDIA = re.compile(
     r"\b(text|application|audio|video|image|message|multipart)/[a-z0-9+.-]+ "
     r"without (?:a |an |the )?([a-z]+)\b"
@@ -266,10 +266,10 @@ def _receiver(body: list[ast.stmt], name: str, bindings: Mapping[str, int], para
     if not body or not isinstance(body[-1], ast.Return):
         return ""
     returned = _name(body[-1].value)
-    created = set()
-    for stmt in body:
-        if isinstance(stmt, (ast.Return, ast.Raise)):
-            break
+    if any(isinstance(stmt, (ast.Return, ast.Raise)) for stmt in body[:-1]):
+        return ""
+    created = False
+    for stmt in body[:-1]:
         local, value = _assigned(stmt)
         if (
             local
@@ -278,7 +278,7 @@ def _receiver(body: list[ast.stmt], name: str, bindings: Mapping[str, int], para
             and _name(value.func).lower() == local.lower()
             and bindings.get(local) == 1
         ):
-            created.add(local)
+            created = True
         match stmt:
             case ast.Assign(
                 [ast.Attribute(ast.Name(owner), field)],
@@ -288,7 +288,8 @@ def _receiver(body: list[ast.stmt], name: str, bindings: Mapping[str, int], para
                     owner == source
                     and attr == parameter
                     and bindings.get(field) == 1
-                    and owner in created
+                    and owner == returned
+                    and created
                     and _called(call, name, 1)
                     and field in name.split("_")
                 ):

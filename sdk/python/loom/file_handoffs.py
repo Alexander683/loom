@@ -108,7 +108,15 @@ def _covers(name: str, initials: frozenset[str]) -> bool:
 
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     if catalog._links and file_call_defaults.request(query):
-        return True
+        return any(
+            e.kind == "calls"
+            and e.target.kind == "function"
+            and e.caller.kind in ("method", "function")
+            and e.target.path.endswith(".py")
+            and e.caller.path.endswith(".py")
+            and len(catalog._owners[e.target.name]) == 1
+            for e in catalog._links
+        )
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
