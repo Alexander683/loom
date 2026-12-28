@@ -292,7 +292,7 @@ def _allows(check: ast.If, flag: str, missing: str, choices: dict[str, ast.expr]
         if (
             len(check.body) != 1
             or not isinstance(check.body[0], ast.Raise)
-            or False not in _arms(check.test, flag, missing, choices)
+            or False not in _arms(check.test, flag, missing, choices, validation=True)
         ):
             return False
         _assume(check.test, False, flag, choices)
@@ -339,7 +339,12 @@ def _alias(node: ast.expr, assigned: Mapping[str, ast.expr]) -> ast.expr:
 
 
 def _arms(
-    test: ast.expr, flag: str, missing: str, assigned: Mapping[str, ast.expr]
+    test: ast.expr,
+    flag: str,
+    missing: str,
+    assigned: Mapping[str, ast.expr],
+    *,
+    validation: bool = False,
 ) -> tuple[bool, ...]:
     """Which sides of a choice can supply the input when the caller flag is set?"""
     test = _alias(test, assigned)
@@ -358,22 +363,41 @@ def _arms(
             return (not positive,)
         case ast.Compare(left, [op], [ast.Constant(None)]) if isinstance(op, (ast.Is, ast.IsNot)):
             match _alias(left, assigned):
-                case ast.Attribute(ast.Name("self"), field) if field == missing:
-                    return (positive == isinstance(op, ast.Is),)
+                case ast.Attribute(ast.Name("self"), field):
+                    if field == missing:
+                        return (positive == isinstance(op, ast.Is),)
+                    return (True, False)
+            # A local's truth value cannot establish its identity.
+            return ()
         case ast.Constant(value):
             return (positive == bool(value),)
-    if any(
-        (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned))
-        or (
-            isinstance(n, ast.Attribute)
-            and n.attr == missing
-            and isinstance(n.value, ast.Name)
-            and n.value.id == "self"
-        )
-        for n in ast.walk(test)
-    ) or not any(isinstance(n, ast.Name) for n in ast.walk(test)):
-        return ()
-    return (True, False)
+        case ast.Name(name) if name not in assigned and name != "self":
+            return (True, False)
+        case ast.Attribute(ast.Name("self"), _):
+            return (True, False)
+        case ast.Call(
+            ast.Name("hasattr"), [ast.Attribute(ast.Name("self"), field), ast.Constant(str())], []
+        ) if field != missing:
+            return (True, False)
+        case ast.BoolOp(ast.And(), [first, *_]) if validation and positive:
+            # An independent first test can skip the rest of a validation
+            # guard. Do not infer a value for the remaining operands.
+            if any(
+                (isinstance(n, ast.Name) and (n.id == flag or n.id in assigned))
+                or (isinstance(n, ast.Attribute) and n.attr == missing)
+                for n in ast.walk(test)
+            ):
+                return ()
+            match first:
+                case ast.Attribute(ast.Name("self"), _):
+                    return (True, False)
+                case ast.Compare(ast.Name(name), [ast.IsNot()], [ast.Constant(None)]) if (
+                    name != "self"
+                ):
+                    return (True, False)
+    # In particular, a captured call result can be a generator, which
+    # is always truthy. Do not use it as an unconstrained condition.
+    return ()
 
 
 def _reads_stream(

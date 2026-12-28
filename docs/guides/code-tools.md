@@ -402,6 +402,9 @@ when the format is unset?” can point to the Python generator alone.
 The client checks that a flag controls the call and that the caller
 returns the result. The generator must use `yield from` on the records
 when the format is `None` and otherwise pack each record.
+For a streamed download, the client also looks for a read in the nested
+generator. It can follow simple local switches. Check the actual values
+and runtime paths before relying on the suggestion.
 
 With `include_links=True`, a Python question can also follow parsed
 records into a lookup table. For example, “A ticket row contains several

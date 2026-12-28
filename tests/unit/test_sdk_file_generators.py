@@ -513,3 +513,55 @@ def test_a_branching_input_has_a_fixed_work_limit() -> None:
     lines.append("records = feed50")
     src = _FILES[_SOURCE].replace("records = blocks()", "\n        ".join(lines))
     _check({**_FILES, _SOURCE: src}, _QUERY, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if ready is None: raise ValueError\n        records = blocks() if ready is None else None",
+        "if ready is not None: raise ValueError\n        records = blocks() if ready else None",
+        "if ready: raise ValueError\n        records = blocks() if ready is True else None",
+        "feed = blocks()\n        records = feed if not feed else None",
+        "feed = blocks()\n        if feed: raise ValueError\n        records = feed",
+        "feed = blocks()\n        alias = feed\n        records = feed if not alias else None",
+        "records = blocks() if not blocks() else None",
+    ],
+)
+def test_an_unresolved_identity_or_call_cannot_supply_the_stream(body: str) -> None:
+    src = (
+        _FILES[_SOURCE]
+        .replace("pack_frames=False", "pack_frames=False, ready=None")
+        .replace("records = blocks()", body)
+    )
+    _check({**_FILES, _SOURCE: src}, _QUERY, (), links=_LINK)
+
+
+def test_a_closure_cannot_assume_a_distinct_identity_for_the_same_parameter() -> None:
+    src = (
+        _FILES[_SOURCE]
+        .replace("Archive", "Response")
+        .replace("pack_frames=False", "pack_frames=False, ready=None")
+        .replace(
+            "yield from self.reader",
+            "if ready is not None:\n                yield from self.reader.read()",
+        )
+        .replace("records = blocks()", "records = blocks() if ready is None else self.cache")
+    )
+    _check({**_FILES, _SOURCE: src}, _QUERY.replace("archive", "download"), (), links=_LINK)
+
+
+def test_an_independent_type_check_can_precede_the_input() -> None:
+    src = (
+        _FILES[_SOURCE]
+        .replace("Archive", "Response")
+        .replace("pack_frames=False", "pack_frames=False, size=None")
+        .replace(
+            "yield from self.reader",
+            "if hasattr(self.reader, 'read'):\n                yield from self.reader.read(size)",
+        )
+        .replace(
+            "records = blocks()",
+            "if size is not None and not isinstance(size, int): raise TypeError\n        records = blocks()",
+        )
+    )
+    _check({**_FILES, _SOURCE: src}, _QUERY.replace("archive", "download"), (_HELPER,), links=_LINK)
