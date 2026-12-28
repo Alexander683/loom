@@ -46,6 +46,11 @@ def request(pair: LocationPair) -> tuple[str, str] | None:
     return add[2], add[1]
 
 
+def _returned(helper: ast.FunctionDef) -> str:
+    last = helper.body[-1]
+    return _name(last.value) if isinstance(last, ast.Return) else ""
+
+
 def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
     """Exclude unrelated calls before checking the two implementations."""
     return (
@@ -53,8 +58,7 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
         and len(fn.args.args) == 1
         and not (fn.args.vararg or fn.args.kwarg or fn.args.kwonlyargs)
         and len(helper.body) >= 2
-        and isinstance(helper.body[-1], ast.Return)
-        and isinstance(helper.body[-1].value, ast.Name)
+        and bool(_returned(helper))
         and isinstance(fn.body[-1], ast.Return)
         and isinstance(fn.body[-1].value, ast.BinOp)
         and isinstance(fn.body[-1].value.op, ast.Add)
@@ -130,12 +134,15 @@ def producer(
     writes: Mapping[str, int],
     redirected: frozenset[str],
     local: Mapping[str, int],
-    replacements: Callable[[], bool],
+    replaced: set[str],
 ) -> bool:
     """Check the measurement against the names visible in the helper."""
     steps = _body(fn)
+    if not (size := _returned(fn)):
+        return False
     if isinstance(steps[0], ast.Try) and any(
-        writes.get(name) or name in redirected or local.get(name) for name in _ERRORS
+        writes.get(name) or name in redirected or local.get(name) or name in replaced
+        for name in _ERRORS
     ):
         return False
     os_module = (
@@ -147,11 +154,8 @@ def producer(
             and any(alias.name == "os" and alias.asname is None for alias in n.names)
             for n in target.body
         )
-        and not replacements()
+        and replaced.isdisjoint({"os", "SEEK_END", "fstat"})
     )
-    last = steps[-1]
-    if not isinstance(last, ast.Return) or not (size := _name(last.value)):
-        return False
     stream = fn.args.args[0].arg
     if fn.args.kwarg or fn.args.defaults:
         return False

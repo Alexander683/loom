@@ -202,3 +202,21 @@ def test_handlers_need_the_builtin_exception_types(source: str) -> None:
 def test_a_local_name_can_shadow_the_handler_type() -> None:
     helper = _FALLBACK.replace("channel", "OSError")
     _check({_MEASURE: helper, _USE: _CALLER}, _ASK, (), links=_LINK)
+
+
+@pytest.mark.parametrize("name", ["os", "OSError", "AttributeError"])
+@pytest.mark.parametrize("action", ["m.{} = KeyError", "del m.{}"])
+def test_helper_globals_changed_by_the_caller(name: str, action: str) -> None:
+    use = "from . import metrics as m\n" + _CALLER + "\n" + action.format(name)
+    _check({_MEASURE: _FALLBACK, _USE: use}, _ASK, (), links=_LINK)
+
+
+def test_a_class_can_redirect_its_method_to_the_module() -> None:
+    use = _CALLER.replace("    def get_length", "    global get_length\n    def get_length")
+    _check({_MEASURE: _DIRECT, _USE: use}, _ASK, (), links=_LINK)
+
+
+def test_a_class_mangles_a_private_import_in_the_method() -> None:
+    use = _CALLER.replace("measure", "__measure") + "\n_ImageEntry__measure = len"
+    helper = _DIRECT.replace("measure", "__measure")
+    _check({_MEASURE: helper, _USE: use}, _ASK, (), links=_LINK)

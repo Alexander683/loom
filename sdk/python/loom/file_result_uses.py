@@ -570,17 +570,14 @@ class ResultIndex:
 
     def _measures(self, helper: ast.FunctionDef, target: ast.Module, tree: ast.Module) -> bool:
         # The caller can replace a shared function or constant through an alias.
+        replaced = {attr for scope in (target, tree) for _, attr in self._replacements(scope)}
         return file_stream_sizes.producer(
             helper,
             target,
             self._bindings(target),
             self._scope(target).redirected,
             self._bindings(helper),
-            lambda: any(
-                attr in {"fstat", "SEEK_END"}
-                for scope in (target, tree)
-                for _, attr in self._replacements(scope)
-            ),
+            replaced,
         )
 
     def use(self, link: Link) -> Evidence | None:
@@ -655,6 +652,11 @@ class ResultIndex:
                         self._sources.get(package, "")
                     ):
                         return None
+                # The class body can redirect the method or mangle the import.
+                if fn.name in self._scope(tree).redirected or any(
+                    map(file_keyed_records.private, (fn.name, module, link.target.name))
+                ):
+                    return None
                 use = file_flow_roles.inspect_call(
                     fn,
                     cls,
