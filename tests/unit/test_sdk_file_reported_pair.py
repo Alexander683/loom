@@ -335,3 +335,52 @@ async def test_an_unindexed_verb_needs_the_matching_declaration(verb: str) -> No
     page = _page(files, (b, a))
     assert await _select(page, q, files) == (b, a)
     assert not await _select(page, q.replace(f"{verb} delivery", "delete delivery"), files)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace(". Where", ", where"),
+        "The job fails. The queue stalls. " + _QUERY,
+        _QUERY.replace(". Where", " where"),
+    ],
+)
+async def test_ordered_actions_keep_their_own_evidence_with_any_preface(query: str) -> None:
+    files = _files("py")
+    _, b, c = files
+    assert not await _select(_page(files, (b, c)), query, files)
+
+
+@pytest.mark.parametrize("name", ["reject_duplicate_orders_2", "reject_2_duplicate_orders"])
+async def test_numeric_qualifiers_prevent_an_exact_action_match(name: str) -> None:
+    files = _files("py")
+    a, b, c = files
+    files[a] = files[a].replace("reject_duplicate_orders", name)
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+@pytest.mark.parametrize(
+    ("language", "body"),
+    [
+        ("py", "def reject_duplicate_orders(orders):\n    return ..."),
+        ("py", "def reject_duplicate_orders(orders):\n    if orders:\n        pass"),
+        ("ts", "function rejectDuplicateOrders(orders:string[]){ { /* TODO */ } }"),
+        ("ts", "function rejectDuplicateOrders(orders:string[]){ if (orders) { } }"),
+    ],
+)
+async def test_a_compound_placeholder_cannot_justify_the_third_match(
+    language: str, body: str
+) -> None:
+    files = _files(language)
+    a, b, c = files
+    files[a] = body
+    assert not await _select(_page(files, (b, c, a)), _QUERY, files)
+
+
+async def test_a_capitalized_subject_can_be_a_named_declaration() -> None:
+    files = _files("py")
+    a, b, _ = files
+    files[b] = "def Client(delivery):\n    return delivery.receipts()[0]"
+    page = _page(files, (b, a))
+    query = "When delivery stalls, where does the service reject duplicate orders and where does Client choose delivery receipts?"
+    assert await _select(page, query, files) == (b, a)

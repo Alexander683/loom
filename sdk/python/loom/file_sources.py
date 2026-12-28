@@ -1301,55 +1301,66 @@ _ACTOR = re.compile(
 )
 
 
-def _action_words(clause: str, *, exact: bool = True) -> tuple[bytes, ...]:
+def _action_words(clause: str, *, catalog: FileCatalog | None = None) -> tuple[bytes, ...]:
     # Even a short or hyphenated operation needs independent evidence
     # when it cannot qualify for an exact function name match.
-    if not (match := _ACTOR.fullmatch(clause)):
+    if not (match := _ACTOR.fullmatch(" ".join(clause.split()))):
         return ()
     words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", match[2])))
-    if exact and (not re.fullmatch("[a-z ]+", match[2]) or len(set(words)) < 2):
+    # In "where does Client choose", Client can be a declaration.
+    if catalog and match[1][0].isupper() and match[1] in catalog._owners:
+        return ()
+    if catalog is None and (not re.fullmatch("[a-z ]+", match[2]) or len(set(words)) < 2):
         return ()
     return words
 
 
-def _substantive(node: Node) -> bool:
-    if node.type == "statement_list":  # Go groups the statements inside a block.
-        return any(_substantive(child) for child in node.named_children)
-    if node.is_extra or node.type in (
-        "comment",
-        "pass_statement",
-        "empty_statement",
-        "throw_statement",
-        "raise_statement",
+def _substantive(node: Node, *, guarded: bool = False) -> bool:
+    """Look for executable statements, including inside a conditional block."""
+    if node.type in ("block", "statement_block", "statement_list", "else_clause"):
+        return any(_substantive(child, guarded=guarded) for child in node.named_children)
+    if node.type == "if_statement":
+        return any(
+            _substantive(child, guarded=True)
+            for branch in ("consequence", "alternative")
+            if (child := node.child_by_field_name(branch))
+        )
+    if node.type in ("throw_statement", "raise_statement"):
+        return guarded
+    value = next((n for n in node.named_children if not n.is_extra), None)
+    if not value or node.type not in ("return_statement", "expression_statement"):
+        return False
+    if node.type == "return_statement" and value.type in (
+        "identifier",
+        "attribute",
+        "member_expression",
+        "subscript",
+        "expression_list",
+    ):
+        return value.text != b"undefined"
+    if value.type not in (
+        "call",
+        "call_expression",
+        "assignment",
+        "assignment_expression",
+        "await",
+        "await_expression",
     ):
         return False
-    if node.type == "return_statement":
-        return any(not child.is_extra for child in node.named_children)
-    if node.type == "expression_statement":
-        value = next((n for n in node.named_children if not n.is_extra), None)
-        if not value or value.type not in (
-            "call",
-            "call_expression",
-            "assignment",
-            "assignment_expression",
-            "await",
-            "await_expression",
-        ):
-            return False
-        callee = value.child_by_field_name("function")
-        return not callee or callee.text != b"panic"
-    return True
+    callee = value.child_by_field_name("function")
+    return not callee or callee.text != b"panic"
 
 
 def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
     # A preview can include a signature while omitting or clipping its body.
     lines = row["body"].removesuffix("\n").split("\n")
-    if len(lines) != row["end_line"] - row["start_line"] + 1 or any(
-        not line.startswith(f"{n}\t") for n, line in enumerate(lines, row["start_line"])
-    ):
+    if len(lines) != row["end_line"] - row["start_line"] + 1:
         return False
     source = "\n".join(line.partition("\t")[2] for line in lines)
-    root = parser.parse(source.encode()).root_node
+    try:
+        root = parser.parse(source.encode()).root_node
+    except UnicodeEncodeError:
+        return False
     if root.has_error:
         return False
     declarations = [n for n in root.named_children if not n.is_extra]
@@ -1367,7 +1378,7 @@ def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
     ):
         return False
     body = functions[0].child_by_field_name("body")
-    return bool(body and any(_substantive(n) for n in body.named_children))
+    return bool(body and _substantive(body))
 
 
 def _reported_pair(
@@ -1384,6 +1395,8 @@ def _reported_pair(
         if not (names := _function_names(row)) or names[0]:
             continue
         name = names[1]
+        if not re.fullmatch("[a-zA-Z_]+", name):
+            continue  # Word splitting would silently erase numeric qualifiers.
         words = tuple(_subject_terms(name))
         if words not in (left, right):
             continue
@@ -1402,7 +1415,7 @@ def _reported_pair(
         ):
             return None
         by_action[words] = row["path"]
-    if len(set(by_action.values())) != 2:
+    if len(by_action) != 2:
         return None
     return by_action[left], by_action[right]
 
@@ -1866,10 +1879,16 @@ class SourceCatalog:
         required = left - right
         first: tuple[bytes, ...] = ()
         second: tuple[bytes, ...] = ()
-        if len(sentences(query)) > 1 and (actions := _stages(query, include_context=False)):
+        if (
+            (actions := _stages(query, include_context=False))
+            and re.match(r"where\s+", actions[0], re.I)
+            and not query.startswith(actions[0])
+        ):
             required &= set(_terms(actions[0]))
-            first = _action_words(re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), exact=False)
-            second = _action_words("where " + actions[1].rstrip("?."), exact=False)
+            first = _action_words(
+                re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), catalog=self.catalog
+            )
+            second = _action_words("where " + actions[1].rstrip("?."), catalog=self.catalog)
 
         def supports(
             doc: _Document, part: set[bytes], distinct: set[bytes], words: tuple[bytes, ...]
@@ -1883,6 +1902,7 @@ class SourceCatalog:
                 if words[0] not in doc.positions and not any(
                     (key := _literal(name)) is not None
                     and key in doc.positions
+                    and re.fullmatch("[a-zA-Z_]+", name)
                     and tuple(_subject_terms(name)) == words
                     and any(d.path == doc.path and d.kind in ("function", "method") for d in owners)
                     for name, owners in self.catalog._owners.items()
