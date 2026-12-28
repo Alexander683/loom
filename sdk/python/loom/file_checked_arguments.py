@@ -343,18 +343,28 @@ def _saved(
     return None
 
 
-def _writes(cls: ast.ClassDef, slots: set[str], binder: str) -> Counter[str] | None:
+def _writes(cls: ast.ClassDef, slots: set[str]) -> Counter[str] | None:
     # An empty slot in the constructor may precede binding. Other writes
     # can replace the saved callable or hide the method that invokes it.
     empty = set()
     for member in cls.body:
         if isinstance(member, ast.FunctionDef) and member.name == "__init__":
             for step in member.body:
-                if any(isinstance(n, ast.Attribute) and _attr(n) == binder for n in ast.walk(step)):
-                    break
+                # After a call can observe the instance a reset may clear
+                # a callback. Only bare attribute stores initialize a slot.
                 match step:
-                    case ast.Assign([target], ast.Constant(None)) if _attr(target) in slots:
-                        empty.add(target)
+                    case ast.Assign([target], value) if _attr(target):
+                        if (
+                            isinstance(value, ast.Constant)
+                            and value.value is None
+                            and _attr(target) in slots
+                        ):
+                            empty.add(target)
+                        read: ast.AST = value
+                    case _:
+                        read = step
+                if any(isinstance(n, ast.Name) and n.id == "self" for n in ast.walk(read)):
+                    break
     writes: Counter[str] = Counter()
     for node in ast.walk(cls):
         if isinstance(node, ast.Attribute):
@@ -388,7 +398,7 @@ def _callbacks(
             ):
                 break
         return
-    if not roles or (writes := _writes(cls, {field for field, _ in roles}, fn.name)) is None:
+    if not roles or (writes := _writes(cls, {field for field, _ in roles})) is None:
         return
     owners = {_digest(word) for name in (cls.name, *map(_name, cls.bases)) for word in _parts(name)}
     for field, use in roles:

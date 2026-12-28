@@ -420,6 +420,12 @@ def test_the_stored_callback_must_be_invoked_on_the_instance(
     [
         ("self.encoder = None\n        self.bind(record)", _PAIR),
         ("self.bind(record)\n        self.encoder = None", ()),
+        ("OutputColumn.bind(self, record)\n        self.encoder = None", ()),
+        ("type(self).bind(self, record)\n        self.encoder = None", ()),
+        ("bind = OutputColumn.bind\n        bind(self, record)\n        self.encoder = None", ()),
+        ("alias = self\n        alias.bind(record)\n        self.encoder = None", ()),
+        ('getattr(self, "bind")(record)\n        self.encoder = None', ()),
+        ("self.label = record\n        self.encoder = None\n        self.bind(record)", _PAIR),
         ("bind = self.bind\n        bind(record)\n        self.encoder = None", ()),
         ("if record:\n            self.bind(record)\n        self.encoder = None", ()),
     ],
