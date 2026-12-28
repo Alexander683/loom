@@ -634,14 +634,23 @@ def _details(action: str, terms: _Terms) -> _Words:
         )
     ):
         return frozenset()
-    groups = re.split(r" (?:before|after|to|by|on) ", tail)
-    for group in groups:
+    groups = re.split(r" (before|after|to|by|on) ", tail)
+    for i in range(0, len(groups), 2):
+        group = groups[i]
+        # "After the receipt" can name an operand. "After payment
+        # fails" and "before the price changes" introduce conditions.
+        if (
+            i
+            and groups[i - 1] in {"before", "after"}
+            and not re.fullmatch(r"(?:an?|the) [a-zA-Z]+", group)
+        ):
+            return frozenset()
         item = re.sub(r"^(?:an?|the) ", "", group)
         if not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item) or re.search(
             r"\w+(?:ing|ly)\b", item
         ):
             return frozenset()
-    return frozenset(terms(" ".join(groups))).difference(terms("self cls"))
+    return frozenset(terms(" ".join(groups[::2]))).difference(terms("self cls"))
 
 
 def _related_actions(
