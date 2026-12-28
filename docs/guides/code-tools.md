@@ -446,6 +446,12 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
+With `include_links=True`, “Where does the queue build its default cache
+directory using the root and its label?” can identify the Python caller
+alone. The client checks that the helper returns an optional root and a
+fallback directory. The caller must join the root with the queue label
+when the root is present and use the fallback when it is `None`.
+
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
 small. Where does the thumbnail calculate the scale and where does it

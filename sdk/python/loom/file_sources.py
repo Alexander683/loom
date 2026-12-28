@@ -25,6 +25,7 @@ from loom import (
     file_field_writes,
     file_java_conditions,
     file_paired_inputs,
+    file_path_builders,
     file_rust_conditions,
     file_rust_reports,
     file_scoped_pairs,
@@ -807,6 +808,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_emit(query)
     if needs_copy(query, catalog):
         return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
+    if (building := file_path_builders.paths(catalog, query)) is not None:
+        return bool(building)
     if (sequence := sequence_paths(catalog, query)) is not None:
         return bool(sequence)
     return bool(_locations(query, paths[:1])) and (
@@ -1204,6 +1207,7 @@ def source_catalog(
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
+        _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
@@ -1693,7 +1697,7 @@ class DeferredSources:
         query = query.strip()
         if not query or len(query) > 256:
             return ()
-        paths = self._catalog.shortlist(query, expected_commit=expected_commit)
+        paths = self._catalog._before_source(query)
         if paths or not _can_use_local(
             source_command(query, self._catalog._owners), self._paths, self._catalog
         ):
@@ -1737,6 +1741,7 @@ class SourceCatalog:
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
+    _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
     _class_choices: frozenset[tuple[_Declaration, file_class_choices.Choice]] = field(repr=False)
@@ -2208,14 +2213,14 @@ class SourceCatalog:
         if rust_key := file_rust_conditions.request(self.catalog, query):
             chosen = self._conditions.get(_digest(rust_key))
             return _locations(query, (chosen,)) if chosen else ()
-        return None
+        return file_path_builders.paths(self.catalog, query, self._path_builders)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
-        paths = self.catalog.shortlist(query, expected_commit=expected_commit)
+        paths = self.catalog._before_source(query)
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)

@@ -1,0 +1,205 @@
+"""Only the caller joins a usable base directory with a field on its owner."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+
+_CALLER = "lib/storage.py"
+_TARGET = "lib/config.py"
+_LINKS = ((0, 1, 1, 0),)
+_FILES = {
+    _CALLER: """import os
+from .config import roots
+
+class Queue:
+    def default_cache_dir(self):
+        root, local = roots(self.region)
+        if root is None:
+            return os.path.join(local, "cache")
+        return os.path.join(root, "jobs", f"{self.label}-cache")
+""",
+    _TARGET: """def roots(region):
+    local = region.location
+    if region.mounted:
+        return region.root, local
+    return None, local
+""",
+    "lib/notes.py": "def describe_cache(): pass\n",
+}
+_QUERY = "Where does the queue build its default cache directory using the root and its label?"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        _QUERY,
+        "With a root, where is the default cache folder constructed from that root and the queue label?",
+        "Which method assembles the default cache path from the root and the queue's label?",
+        "Our queue uses a different cache path. Given a root, where does the queue construct the default cache folder from the root and its label?",
+    ],
+)
+def test_only_the_method_that_joins_the_path_is_requested(question: str) -> None:
+    _check(_FILES, question, (_CALLER,), links=_LINKS)
+
+
+def test_path_components_and_the_instance_field_can_be_separate() -> None:
+    caller = (
+        _FILES[_CALLER]
+        .replace("default_cache_dir", "auto_select_cache_path")
+        .replace("root,", "prefix,")
+        .replace("if root", "if prefix")
+        .replace('f"{self.label}-cache"', 'self.label, "cache"')
+    )
+    files = {**_FILES, _CALLER: caller}
+    question = "Where does the queue build its default cache folder from the installation prefix and its label?"
+    _check(files, question, (_CALLER,), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("if root is None", "if root is not None"),
+        ("if root is None", "if not root"),
+        ("if root is None", "if local is None"),
+        ("if root is None", "root = other\n        if root is None"),
+        ("root, local =", "local, root ="),
+        ("roots(self.region)", "roots(other.region)"),
+        ("roots(self.region)", "roots(self.zone)"),
+        ("roots(self.region)", "elsewhere(self.region)"),
+        ('join(local, "cache")', 'join(root, "cache")'),
+        ('join(local, "cache")', 'join(local, "reports")'),
+        ('join(root, "jobs"', 'join(local, "jobs"'),
+        ('join(root, "jobs"', 'join("jobs", root'),
+        ('"jobs"', '"/absolute"'),
+        ('"jobs"', "extra"),
+        ("self.label", "self.name"),
+        ("self.label", "other.label"),
+        ("self.label", "self.label!r"),
+        ("self.label", "self.label}{extra"),
+        ("}-cache", "}-archive"),
+        ("os.path.join", "os.path.split"),
+        ("from .config", "from .remote"),
+        ("from .config", "from ..config"),
+        ("import os", "from elsewhere import os"),
+        ("class Queue", "roots = other\nclass Queue"),
+        ("class Queue", "os = other\nclass Queue"),
+        ("class Queue", "os.path.join = other\nclass Queue"),
+        ("class Queue", "@decorate\nclass Queue"),
+        ("class Queue", "class Worker"),
+        ("def default_cache_dir", "def custom_cache_dir"),
+        ("def default_cache_dir", "@decorate\n    def default_cache_dir"),
+        ("def default_cache_dir", "def default_reports_dir"),
+    ],
+)
+def test_both_join_calls_must_match_their_respective_tuple_items(old: str, new: str) -> None:
+    assert old in _FILES[_CALLER]
+    files = {**_FILES, _CALLER: _FILES[_CALLER].replace(old, new)}
+    _check(files, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("def roots", "@decorate\ndef roots"),
+        ("return None, local", "return local, None"),
+        ("return None, local", "return None"),
+        ("return None, local", "yield None, local"),
+        ("return region.root, local", "return region.root"),
+        ("return region.root, local", "return region.root, other"),
+        ("return region.root, local", "return local, local"),
+        ("return region.root, local", "return None, local"),
+        ("if region.mounted:", "if False:"),
+        ("if region.mounted:", "return None, local\n    if region.mounted:"),
+    ],
+)
+def test_an_imported_name_does_not_establish_an_optional_root(old: str, new: str) -> None:
+    assert old in _FILES[_TARGET]
+    _check({**_FILES, _TARGET: _FILES[_TARGET].replace(old, new)}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("queue", "worker"),
+        _QUERY.replace("root", "base"),
+        _QUERY.replace("root", "local"),
+        _QUERY.replace("label", "region"),
+        _QUERY.replace("label", "name"),
+        _QUERY.replace("its label", "the worker label"),
+        _QUERY.replace("cache", "reports"),
+        _QUERY.replace("using", "without"),
+        _QUERY.replace("the root", "a missing root"),
+        _QUERY.replace("?", " and the account id?"),
+        _QUERY.replace("?", " in another package?"),
+        _QUERY.replace("?", " and where is the helper?"),
+        _QUERY + " Show its tests.",
+        "Given a prefix, " + _QUERY.lower(),
+        "My worker uses a different cache path. " + _QUERY,
+        "My queue uses a different archive path. " + _QUERY,
+        "My queue uses a different cache path in the legacy branch. " + _QUERY,
+        "Locate the package first. " + _QUERY,
+    ],
+)
+def test_other_owners_inputs_and_scopes_stay_open(query: str) -> None:
+    _check(_FILES, query, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("links", [(), ((1, 0, 0, 1),)])
+def test_a_missing_or_reversed_link_needs_no_read(
+    links: tuple[tuple[int, int, int, int], ...],
+) -> None:
+    catalog = _catalog(_FILES, links)
+    read = Mock(return_value=_FILES)
+    deferred = catalog.defer_sources(read, expected_commit=_REV)
+    assert deferred
+    assert not deferred.shortlist(_QUERY, expected_commit=_REV)
+    read.assert_not_called()
+
+
+def test_a_matching_filename_cannot_override_a_different_guard() -> None:
+    caller = "lib/queue.py"
+    files = {
+        caller if p == _CALLER else p: text.replace("if root is None", "if root is not None")
+        for p, text in _FILES.items()
+    }
+    catalog = _catalog(files, _LINKS)
+    assert catalog.shortlist(_QUERY, expected_commit=_REV) == (caller,)
+    _check(files, _QUERY, (), links=_LINKS)
+
+
+def test_a_report_can_compare_two_installations() -> None:
+    files = {"lib/queue.py" if p == _CALLER else p: text for p, text in _FILES.items()} | {
+        "lib/local/queue.py": "class Reader: pass\n"
+    }
+    query = (
+        "Our installed queue uses a different cache folder than the working tree. "
+        "With a root, which method constructs the default cache folder from this root and the queue label?"
+    )
+    _check(files, query, ("lib/queue.py",), links=_LINKS)
+
+
+@pytest.mark.parametrize("path", [_CALLER, _TARGET])
+def test_a_filename_does_not_repair_stale_method_bounds(path: str) -> None:
+    catalog = _catalog(_FILES, _LINKS)
+    changed = {**_FILES, path: "\n" + _FILES[path].removesuffix("\n")}
+    local = catalog.with_sources(changed, expected_commit=_REV)
+    assert local
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_two_matching_calls_do_not_pick_one_from_word_counts() -> None:
+    files = {
+        **_FILES,
+        "lib/mirror.py": _FILES[_CALLER].replace("default_cache_dir", "automatic_cache_folder"),
+    }
+    _check(files, _QUERY, (), links=(*_LINKS, (3, 1, 1, 0)))
+
+
+def test_the_checkout_can_confirm_the_file_suggested_by_its_name() -> None:
+    caller = "lib/queue.py"
+    files = {caller if p == _CALLER else p: text for p, text in _FILES.items()}
+    _check(files, _QUERY, (caller,), links=_LINKS)
