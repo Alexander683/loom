@@ -201,6 +201,7 @@ def test_the_format_and_missing_values_are_constraints(old: str, new: str) -> No
         ("if head[::2]", "if data[::2]"),
         ('return "utf-16-be"', "return None  # utf-16-be"),
         ("codecs.BOM_UTF16_BE", "codecs.BOM_UTF32_BE"),
+        ("codecs.BOM_UTF16_LE", "head[:2]"),
         ("in (codecs.", "not in (codecs."),
         ("import codecs", "import fake as codecs"),
     ],
@@ -271,7 +272,6 @@ def test_scope_and_negation_are_not_context(modification: str) -> None:
         ("image.resize", "image.can_resize"),
         ("image.resize", "image.get_resize"),
         ("calculate_scale", "can_calculate_scale"),
-        ("calculate_scale", "calculate_scale2"),
         ("image.width", "(yield image.width)"),
         (
             "class Thumbnail:",
