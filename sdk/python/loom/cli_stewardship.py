@@ -71,8 +71,14 @@ said in a report filed first with `loom reports file`, and `review --result
 correction-requested` without `--apply` prints that command.
 
 `show` and `review` without `--apply` read the content with `memory.get` or
-`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items
-whose review waits and `loom curator status` counts them.
+`knowledge.get`, a read like any other. For a memory, check when it stops applying.
+Confirmation leaves that end date in place. After that date, current searches skip the
+memory. The review schedule continues until an admin stops it.
+If the guidance still applies, request a correction to the end date.
+If the dates change, read the period again before confirming. The content hash
+checks the text alone.
+`loom worklist --kind review` lists the items whose review waits and
+`loom curator status` counts them.
 
 `--json` prints the operation's answer: of `stewardship.list` for `list`, of
 `stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without
@@ -95,12 +101,14 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC
 from typing import Any
 
 from loom import cli_fields, cli_output
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
+from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options, _time
 from loom.cli_proposals import _age
 from loom.cli_reports import _agent_word, _given, _scope, _table
 from loom.cli_skill import _refusal_status, _text
@@ -407,6 +415,14 @@ def render_list(answer: Mapping[str, Any], namespace: str, *, filtered: bool) ->
     return "\n".join(lines)
 
 
+def _review_target(item: Mapping[str, Any], review: Mapping[str, Any]) -> str:
+    if (revision := review.get("target_revision")) is not None:
+        return f"document revision {revision}"
+    if version := review.get("target_version_text"):
+        return f"{item.get('target_kind')} version {version}"
+    return ""
+
+
 def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> list[str]:
     """The reviews of an item: each one the read served, newest first, or without a list
     the item's last one."""
@@ -417,6 +433,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
         said = (
             f"{last.get('result')} by {last.get('reviewed_by')} at {_when(last.get('reviewed_at'))}"
         )
+        if target := _review_target(item, last):
+            said += f"  {target}"
         return [_fact("last review", said)]
     if not reviews:
         return [_fact("reviews", "none recorded")]
@@ -427,6 +445,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
             f"by {review.get('reviewed_by')}",
             _when(review.get("reviewed_at")),
         ]
+        if target := _review_target(item, review):
+            cells.append(target)
         if review.get("of_current_content") is False:
             cells.append("of earlier content")
         lines.append(f"    {_line('  '.join(cells))}")
@@ -510,6 +530,26 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
         if read.get("version_text"):
             lines.append(_fact("version", read["version_text"]))
         lines.append(_fact("verified", _verified(read)))
+        if start := _time(read.get("valid_at")):
+            lines.append(
+                _fact("valid from", start.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"))
+            )
+        if end := _time(read.get("valid_to")):
+            ended = end.timestamp() <= time.time()
+            stamp = end.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+            lines.append(_fact("ended" if ended else "valid until", stamp))
+            if ended:
+                lines.append(
+                    "  Current searches skip this memory. Confirm only for the period it covered."
+                )
+                lines.append("  Scheduled reviews continue until an admin stops them.")
+                lines.append(
+                    "  If the guidance still applies, request a correction to the end date."
+                )
+            else:
+                lines.append("  Confirming the memory keeps that end date.")
+        elif start:
+            lines.append("  No end date is set.")
         value = read.get("value")
         text = (
             value
@@ -626,7 +666,9 @@ def _reviewable(args: argparse.Namespace, read: Mapping[str, Any]) -> list[str]:
         "",
         *_content_lines(args.kind, read),
         "",
-        "To record that this content is still right, run:",
+        "To confirm the content for the period it covers, run:"
+        if args.kind == "memory" and read.get("valid_to")
+        else "To record that this content is still right, run:",
         _command(args, "review", *confirm),
         "For another result, write correction-requested or needs-evidence in place of confirmed.",
     ]
