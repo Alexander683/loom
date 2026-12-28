@@ -219,12 +219,20 @@ _Words = frozenset[bytes]
 _Call = tuple[_Words, tuple[_Words, ...]]
 
 
-def _leaf(node: Node | None, words: Callable[[str], _Words]) -> _Words:
+def _noun(name: bytes, words: Callable[[str], _Words]) -> _Words:
+    # customer_names can carry names. name_count carries a count.
+    parts = re.findall(rb"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+", name)
+    if parts and name.endswith(parts[-1]):
+        return words(parts[-1].decode())
+    return frozenset()
+
+
+def _leaf(node: Node | None, words: Callable[[str], _Words], *, operation: bool = False) -> _Words:
     """A dotted expression passes its last member, not its owner."""
     if node and node.type == "attribute":
         node = node.child_by_field_name("attribute")
     if node and node.type == "identifier" and node.text:
-        return words(node.text.decode())
+        return words(node.text.decode()) if operation else _noun(node.text, words)
     return frozenset()
 
 
@@ -269,8 +277,15 @@ def _destination(
         )
         and receiver.text == joined[2]
     ):
-        return words(joined[1].decode())
-    return _leaf(receiver, words)
+        return _noun(joined[1], words)
+    if (
+        receiver
+        and receiver.type == "attribute"
+        and (owner := receiver.child_by_field_name("object"))
+        and owner.text == b"self"
+    ):
+        return _leaf(receiver, words)
+    return frozenset()
 
 
 def observed_calls(
@@ -285,14 +300,12 @@ def observed_calls(
             continue
         if stmt.type != "expression_statement" or not (expr := stmt.named_child(0)):
             return
-        if expr.type == "assignment":
-            continue
         if expr in calls and (fn := expr.child_by_field_name("function")):
             receiver = fn.child_by_field_name("object")
             yield GuardedCall(
                 test,
                 calls[expr][0],
-                _leaf(fn, words),
+                _leaf(fn, words, operation=True),
                 _destination(guard, stmt, receiver, words),
                 tuple(_arguments(expr, words)),
             )
@@ -445,13 +458,15 @@ def observed_methods(
         return None
     rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
     checks = []
+    # A class name in the report does not describe a runtime condition.
+    context = frozenset(terms(" ".join(w for w in parts[0].words if w not in mentioned)))
     for role in roles:
         if not re.fullmatch("[a-z]+(?: [a-z]+)+", role.action):
             return None
         checked = _preview_method(catalog, rows, role.name)
         if not checked:
             return None
-        observed = _check_action(checked[0], role.action, frozenset(terms(report)), terms)
+        observed = _check_action(checked[0], role.action, context, terms)
         if not observed:
             return None
         checks.append(observed)

@@ -902,6 +902,15 @@ def test_a_formatted_argument_carries_a_reported_name() -> None:
 @pytest.mark.parametrize(
     ("line", "valid"),
     [
+        ("self.message.append(envelope.name_count)", False),
+        ('self.message.append(f"{envelope.nameCount}")', False),
+        ("self.message.append(envelope.customer_names)", True),
+        ("self.message.append(envelope.customerNames)", True),
+        ("self.message_archive.append(names)", False),
+        ("envelope.message.append(names)", False),
+        ("message.append(names)", False),
+        ("self.other.message.append(names)", False),
+        ('items.append(names)\n        self.msg_archive = "".join(items)', False),
         ("self.message.append(envelope.names)", True),
         ("self.message.append(names.id)", False),
         ("self.archive.append(names)\n            self.message.append(envelope.id)", False),
@@ -926,3 +935,11 @@ def test_an_observed_call_needs_the_actual_argument_and_destination(line: str, v
     assert local._check_preview(_MIXED + _TWO_ACTIONS, "org", "code-a", preview) == (
         (_TWO, _ONE) if valid else ()
     )
+
+
+def test_a_reported_class_cannot_supply_its_own_condition() -> None:
+    src = {**_OBSERVED, _ONE: _OBSERVED[_ONE].replace("stamp, tuple", "stamp, Mailbox")}
+    rows, preview = _evidence(src)
+    local = _catalog(rows).with_sources(src, expected_commit=_PIN)
+    assert local
+    assert not local._check_preview(_REPORT + _DECISION, "org", "code-a", preview)
