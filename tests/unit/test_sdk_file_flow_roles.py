@@ -951,10 +951,14 @@ def test_a_keyword_handoff_requires_the_indexed_call() -> None:
 
 
 @pytest.mark.parametrize("name", ["content", "stream"])
-def test_a_lookup_needs_the_body_to_be_available_in_the_calling_branch(name: str) -> None:
+@pytest.mark.parametrize("encoder", ["encode_parcel", "encode_body"])
+def test_a_lookup_needs_the_body_to_be_available_in_the_calling_branch(
+    name: str, encoder: str
+) -> None:
     prefix, body = (
         _PARAMETERS[_DEST]
         .replace("fields, content", "fields, content, stream")
+        .replace("encode_parcel", encoder)
         .split("        info =")
     )
     indented = "\n".join("    " + line for line in ("        info =" + body).splitlines())
@@ -974,3 +978,22 @@ def test_a_lookup_needs_the_encoding_of_the_selected_input(source: str) -> None:
     _check(
         {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if source == "fields" else (), links=_LINK
     )
+
+
+@pytest.mark.parametrize("value", ["body=None", "content=None", "body=None,content=content"])
+def test_a_lookup_cannot_rely_on_a_function_name_over_an_absent_body(value: str) -> None:
+    code = (
+        _PARAMETERS[_DEST].replace("encode_parcel", "encode_body").replace("content=content", value)
+    )
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, (), links=_LINK)
+
+
+def test_a_delimiter_can_name_a_boundary_parameter() -> None:
+    src = {
+        k: v.replace("label", "boundary").replace("item[6:]", "item[9:]")
+        for k, v in _PARAMETERS.items()
+    }
+    query = _PARAMETER.replace("label supplied", "delimiter supplied").replace(
+        "label parameter", "boundary parameter"
+    )
+    _check(src, query, _ORDER, links=_LINK)

@@ -762,11 +762,12 @@ def _lookup_terms(
     _, separator, obj = receiver.partition("_")
     if not separator or not obj.isalpha():
         return frozenset()
-    # An encoder named for the enclosing type can take its body separately.
+    # An explicit argument takes precedence over a role inferred from
+    # the function name. A separate body and content can differ.
+    body = [kw for kw in call.keywords if kw.arg in ("body", "content")]
     destinations = {obj}
-    if _digest(obj) in owner:
-        # A separate body and content can describe different things.
-        body = [kw for kw in call.keywords if kw.arg in ("body", "content")]
+    if obj == "body" or _digest(obj) in owner:
+        destinations.discard("body")
         if len(body) == 1 and not any(kw.arg is None for kw in call.keywords):
             kw = body[0]
             if (
