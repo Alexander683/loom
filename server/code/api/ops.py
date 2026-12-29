@@ -232,6 +232,7 @@ from server.code.app.symbol import (
 )
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.core import per_item_scope
+from server.core.principals import is_public
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 
@@ -262,6 +263,18 @@ def _counted_with_lessons(
     (`result_lessons.WithLessons`), counting from its start what the request's scope leaves
     out (`per_item_scope.counted`)."""
     return per_item_scope.counted(result_lessons.WithLessons(handler, paths_of))
+
+
+def _keeps_set_access_answer(input: CodeRepoSetAccessInput) -> bool:
+    """A dry run, or an audience grant update widening to `public` without its confirmation
+    hash, previews what the caller reads now without writing: a keyed resend runs again."""
+    if input.dry_run:
+        return False
+    return not (
+        input.audience_grants is not None
+        and any(is_public(subject) for subject in input.audience_grants)
+        and not input.preview_sha256
+    )
 
 
 OPERATIONS: list[Operation] = [
@@ -784,6 +797,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=repo_set_access_audit_subject,
+        keeps_answer=_keeps_set_access_answer,
         maturity="experimental",
     ),
     Operation(

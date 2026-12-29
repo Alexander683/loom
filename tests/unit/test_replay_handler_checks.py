@@ -2135,11 +2135,17 @@ _UNNOTED_CALLERS = {
     ),
     ("server/auth/namespace_labels.py", "_gate_check"): (
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
-        "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
+        "on, and keeps none of its checks (`handler_checks_unnoted`); where a write's answer "
+        "carries shadow rows, a repeat serves the same caller what it was shown (the security "
+        "page names this under What this leaves)"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
-        "keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
+        "keeps none of its checks (`handler_checks_unnoted`); dry runs of `grants.revoke`, "
+        "`grants.create` and `code.repo.set_access` and unconfirmed `public` previews of "
+        "`grants.create` and `code.repo.set_access` keep no stored answer (`keeps_answer`), "
+        "and a confirmed `grants.create` of `public` keeps its replay so retries do not fail "
+        "the hash check (the security page names this under What this leaves)"
     ),
     ("server/auth/namespace_labels.py", "_spellings"): (
         "reads the spellings the caller may be named by in an open publication request; it "
