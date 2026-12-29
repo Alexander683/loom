@@ -814,10 +814,10 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
             own[(str(r["item_namespace"]), str(r["source_uri"]))].append(item_id)
     with decision_reads():
         shown = await documents.admitted_at(org, await copy_freshness.kept_at(org, own))
-    out = {i for key in shown for i in own[key]}
-    if copies:
-        known = await known_documents(org, namespace, list(copies), publish=True)
-        out.update(i for key in known for i in copies[key])
+        out = {i for key in shown for i in own[key]}
+        if copies:
+            known = await known_documents(org, namespace, list(copies), publish=True)
+            out.update(i for key in known for i in copies[key])
     return out
 
 

@@ -2503,17 +2503,23 @@ async def _decision_sample_admitted_documents(client: _SettingsRecorder) -> None
     copy-freshness read and the document admission read (`decision_strata.admitted`)."""
     item = {
         "item_id": "i1",
-        "item_kind": "document",
+        "item_kind": "labelling",
         "per_item": False,
         "item_namespace": "policies",
         "source_uri": "source-doc:s1:https://wiki.example.com/a",
         "memory_key": "",
         "memory_id": "",
     }
+    mirror = dict(
+        item, item_id="i2", per_item=True, item_namespace="acl-mirror", source_uri="doc://sample#s1"
+    )
+    plan = ReadPlan("acme", _bindings=(("acl-mirror", "s1", "policies"),), marked=True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr("server.core.pg.enabled", lambda: False)
-        admitted = await decision_strata.admitted("acme", "policies", [item])
+        patch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
+        admitted = await decision_strata.admitted("acme", "policies", [item, mirror])
     assert admitted == set()
+    assert any("access_json" in sql for sql, _ in client.sent), client.sent
     assert any("FROM loom.documents FINAL" in sql for sql, _ in client.sent), client.sent
 
 
