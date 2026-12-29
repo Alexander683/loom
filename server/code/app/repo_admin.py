@@ -3534,6 +3534,7 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
                     withheld=withheld,
                     withheld_truncated=cut,
                 )
+                request_work.note_unkept_answer()
                 return await _audience_answer(
                     cfg, access, change, branches, preview=shown, stored=False
                 )

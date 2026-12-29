@@ -178,6 +178,7 @@ def test_an_audited_read_above_viewer_whose_answer_must_not_be_stored_is_safe_to
 # Each op whose dry run keeps no replay while its other calls keep one, and what the dry
 # run answers.
 NO_REPLAY_DRY_RUNS = {
+    "code.repo.set_access": "the places an audience grant dry run would withhold under the caller's access now",
     "grants.revoke": "the places a revoke of everyone or public would withhold under the caller's access now",
     "knowledge.source.update": "a read under the caller's access now",
     "skill.decide": "what its handler alone judges of its caller",
@@ -231,7 +232,6 @@ def test_a_call_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
 # writes keep one, and what the preview answers.
 NO_REPLAY_PREVIEWS = {
     "grants.create": "the places and counts a public grant would open or withhold under the caller's access now",
-    "code.repo.set_access": "the places an audience grant change to public would withhold under the caller's access now",
 }
 
 

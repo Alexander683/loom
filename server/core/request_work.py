@@ -186,6 +186,10 @@ class RequestWork:
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
+    # The handler answered a read-only preview without writing (`note_unkept_answer`),
+    # so `post_handler_rows` skips storing a replay answer while preserving keyed replay
+    # for calls of the same op that do write.
+    answer_unkept: bool = False
     # How the call's idempotency key answered it (`idempotency.note`): `replayed` (the
     # stored answer), `committed` (rebuilt from what an earlier send committed) or
     # `refused` (the store did not answer); "" for none.
@@ -927,6 +931,22 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def note_unkept_answer() -> None:
+    """Ask `post_handler_rows` not to store this call's answer in the replay cache.
+
+    Used when a handler decides from live state to return an unapplied preview rather
+    than write (such as `code.repo.set_access` widening to `public` without a preview
+    hash), so retries run again without dropping keyed replay for applied writes."""
+    bag = _current.get()
+    if bag is not None:
+        bag.answer_unkept = True
+
+
+def answer_unkept() -> bool:
+    bag = _current.get()
+    return bag is not None and bag.answer_unkept
 
 
 def note_writer(rule: str, kind: str) -> None:

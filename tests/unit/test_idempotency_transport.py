@@ -538,21 +538,21 @@ def test_lapse_preview_dry_runs_and_unconfirmed_public_previews_never_replay(
         )
 
     access_op = OPERATIONS_BY_NAME["code.repo.set_access"]
-    assert access_op.replays and access_op.keeps_answer is not None
+    assert access_op.replays and access_op.keeps_answer is no_dry_run
     access_dry = CodeRepoSetAccessInput(
         org="acme", namespace="n", audience_grants=["public"], dry_run=True
     )
-    access_preview = CodeRepoSetAccessInput(org="acme", namespace="n", audience_grants=["public"])
-    for inp in (access_dry, access_preview):
-        assert (
-            asyncio.run(
-                gates.idempotency_check(access_op, None, TARGET, "k", inp, transport="http")
-            )
-            == gates.Replay()
+    assert (
+        asyncio.run(
+            gates.idempotency_check(access_op, None, TARGET, "k", access_dry, transport="http")
         )
+        == gates.Replay()
+    )
     assert reads == []
 
-    # Confirmed writes and non-preview writes still use the replay cache.
+    # Confirmed writes and non-dry-run audience updates (including retained-public writes,
+    # whose handler skips storing only on an actual first-public preview) still use the
+    # replay cache at the gate.
     revoke_real = GrantsRevokeInput(org="acme", namespace="n", subject="everyone")
     create_real = GrantsCreateInput(org="acme", namespace="n", subject="alice", role="viewer")
     create_confirmed = GrantsCreateInput(
@@ -562,6 +562,9 @@ def test_lapse_preview_dry_runs_and_unconfirmed_public_previews_never_replay(
         role="viewer",
         preview_sha256="0" * 64,
     )
+    access_retained_or_preview = CodeRepoSetAccessInput(
+        org="acme", namespace="n", audience_grants=["public", "group:two"]
+    )
     access_confirmed = CodeRepoSetAccessInput(
         org="acme", namespace="n", audience_grants=["public"], preview_sha256="0" * 64
     )
@@ -569,11 +572,12 @@ def test_lapse_preview_dry_runs_and_unconfirmed_public_previews_never_replay(
         (revoke_op, revoke_real),
         (create_op, create_real),
         (create_op, create_confirmed),
+        (access_op, access_retained_or_preview),
         (access_op, access_confirmed),
     ):
         kept = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
         assert kept.scope is not None
-    assert len(reads) == 4
+    assert len(reads) == 5
 
 
 class _Dry(_In):

@@ -199,6 +199,7 @@ async def post_handler_rows(
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
+        and not request_work.answer_unkept()
         and not request_tail.retains_publication()
         and (writes(op.name, input_obj) or not request_work.served_unknown())
         and recorded is not None

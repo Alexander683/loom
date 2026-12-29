@@ -2142,8 +2142,9 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
         "keeps none of its checks (`handler_checks_unnoted`); dry runs of `grants.revoke`, "
-        "`grants.create` and `code.repo.set_access` and unconfirmed `public` previews of "
-        "`grants.create` and `code.repo.set_access` keep no stored answer (`keeps_answer`), "
+        "`grants.create` and `code.repo.set_access`, unconfirmed `public` previews of "
+        "`grants.create` (`keeps_answer`), and first-`public` previews of "
+        "`code.repo.set_access` (`request_work.note_unkept_answer`) keep no stored answer, "
         "and a confirmed `grants.create` of `public` keeps its replay so retries do not fail "
         "the hash check (the security page names this under What this leaves)"
     ),
