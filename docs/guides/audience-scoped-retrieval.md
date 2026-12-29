@@ -91,10 +91,12 @@ without naming them. Each repository's maintainers choose the audiences it is se
 ([audience grants](../features/code-index/repositories.md#audience-grants)).
 
 A live read (`live.query`, `loom_query` over MCP) runs a call only in a namespace both
-the person and the audience read: a call to an operation in any other, or to one its spec
-keeps to a role or a subject, answers `not_found`, as an operation that does not exist
-does, and runs nothing. A call to a source that reads a person's account answers `skipped`
-with reason `audience`, and its leg keeps the answer incomplete
+the person and the audience read. A call in a namespace the person reads and the audience
+does not, or to a source that reads a person's account, answers `skipped` with reason
+`audience` and runs nothing. Its leg keeps the answer incomplete, so
+`coverage.asker_note` tells the asker ([choosing an audience](#choosing-an-audience)). A
+call in a namespace the person cannot read, or to an operation its spec keeps to a role or
+a subject, answers `not_found`, as an operation that does not exist does
 ([live queries](../features/live-queries.md#read-for-an-audience)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
@@ -268,9 +270,12 @@ the op's `audience` field, the chat route's `loom.audience`, the `X-Loom-Audienc
 header or the token's claim. The answer reads only the namespaces of its set that the
 audience reads too. A namespace the request names outside the audience is left out,
 counted in `namespaces_unread_count` with every other name left out, and never named.
-Under an audience that narrows the read, the answer reads no mirrored document, no
-personal collection and no one user's rows, and offers its model no tool the audience's
-gate refuses. Each answer echoes `audience`, `namespaces_read` and
+Under an audience that narrows the read, the answer reads no personal collection and no
+one user's rows, reads a mirrored document only where an
+[audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits it for the bot that asks, and offers its model no tool the audience's gate refuses.
+An answer whose set holds a namespace with an active mirrored source carries
+`mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
 
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is

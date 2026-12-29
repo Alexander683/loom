@@ -1091,10 +1091,11 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-def _in_force(snapshot: Any, name: str) -> Any:
+def setting_in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
-    failed read says so on that line rather than leaving the environment's value."""
+    (a `runtime_overrides.Snapshot`, from `load()` or `stored()`) first, read on the
+    reading line's own connection, so a failed read says so on that line rather than
+    leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides
@@ -1132,8 +1133,8 @@ def _doctor_overrides_read[T](
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
     (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
-    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
-    Raises what the read raises, kept when the close raises too."""
+    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), all within
+    `timeout_s`. Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -1168,7 +1169,7 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
 
     async def read(client: Any, snapshot: Any) -> tuple[int, int]:
-        cap = int(_in_force(snapshot, CAP))
+        cap = int(setting_in_force(snapshot, CAP))
         return await source_store.count_bound_above(cap, ch=client), cap
 
     try:
@@ -1203,19 +1204,73 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_ACK_DUE_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+_ACK_DUE_PAGES = 20  # not a setting: the pages of deadlines one doctor line reads at most
+
+
+def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
+    """The `collection_wide_ack` doctor line: of the sources read by every reader of
+    their namespace that hold the deadline of an acknowledgement or a declaration they
+    lack, in the orgs the registry lets work run for, how many are past it, so withheld,
+    and how many are due within `knowledge_collection_wide_ack_alert_days` of it, the days
+    the server applies, its stored override first, read on this line's own connection:
+    the count the retirement pass's metric makes (`collection_wide_ack.count_due`). Up to
+    `_ACK_DUE_PAGES` pages of them, the count marked as at least that past them. A WARN
+    while any is withheld or due soon, or while the registry cannot be read, never a FAIL:
+    a withheld source serves nothing, the narrower answer."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import collection_wide_ack
+    from server.settings import ACK_ALERT_DAYS_SETTING as ALERT_DAYS
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, collection_wide_ack.DueCount]:
+        refused = await org_registry.work_refused()
+        if refused is None:
+            raise BackendUnavailableError("the org registry is not read", operation="org_registry")
+        days = int(setting_in_force(snapshot, ALERT_DAYS))
+        counted = await collection_wide_ack.count_due(
+            refused, alert_days=days, pages=_ACK_DUE_PAGES, ch=client
+        )
+        return days, counted
+
+    try:
+        days, counted = _doctor_overrides_read(
+            "loom doctor counts sources due an acknowledgement", _ACK_DUE_READ_S, read
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("collection_wide_ack", e, _ACK_DUE_READ_S)
+    if not (counted.withheld or counted.due_soon):
+        return (
+            "collection_wide_ack",
+            PASS,
+            "no source is withheld or due soon for an acknowledgement",
+        )
+    plus = "+" if counted.more else ""
+    return (
+        "collection_wide_ack",
+        WARN,
+        f"{counted.withheld}{plus} source(s) read by every reader of their namespace are "
+        "withheld past the deadline of an acknowledgement or an upstream_rights declaration, "
+        f"and {counted.due_soon}{plus} are due within {days} days ({ALERT_DAYS}). Fix: a "
+        "person admin of each namespace acknowledges or declares each source over HTTP; "
+        "`loom worklist --namespace <ns> --kind acknowledgement_due` and `--kind "
+        "declaration_due` list them.",
+    )
+
+
 _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_settings_notices_check() -> tuple[str, str, str]:
     """The `settings_notices` doctor line: the notices Deployment settings shows beside a
     value in force (`setting_notices.standing`), each value as the server applies it, its
-    stored override first (`_in_force`). A WARN carrying each notice's sentence while any
-    holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
+    stored override first (`setting_in_force`). A WARN carrying each notice's sentence while
+    any holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
     refuses every read it covers while one replica is down; never a FAIL."""
     from server.insights.app import setting_notices
 
     async def read(client: Any, snapshot: Any) -> list[dict[str, Any]]:
-        in_force = functools.partial(_in_force, snapshot)
+        in_force = functools.partial(setting_in_force, snapshot)
         return await setting_notices.standing(client, in_force=in_force)
 
     try:
@@ -1385,6 +1440,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
+                    "collection_wide_ack",
                     "settings_notices",
                     "mirror_readiness",
                     "governance_journal",
@@ -1412,6 +1468,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_collection_wide_ack_check(),
         _doctor_settings_notices_check(),
         _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
@@ -1886,6 +1943,7 @@ def _doctor_problems() -> list[Any]:
     grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
+        from server.code.app.index import tier_health
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
         from server.core import settings_overrides
@@ -1911,6 +1969,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                # the same read as `tiers`; None when it did not run
+                code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
                 endpoint_names="hosts",
