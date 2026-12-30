@@ -1628,6 +1628,43 @@ async def test_past_its_deadline_the_leg_names_other_repositories_in_group_order
     )
 
 
+async def test_past_its_deadline_in_site_lines_names_only_members_needing_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When contract matching and coverage already finished for every member, a deadline in
+    `site_lines` lists only the members whose matched sites still needed source lines."""
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(matched=[_site("web", "src/orders.ts", 12)], slow="site_lines"),
+        [API, "web", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.causes == ["deadline", "deployment_unknown"]
+    assert block.unread_members == ["web"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: web"
+
+
+async def test_past_its_deadline_in_coverage_names_only_uncached_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If contract matching finishes and one member's coverage is already cached, a
+    deadline in `consumer_kinds_present` lists only the member still awaiting coverage."""
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    cross_repo._COVERAGE.put((ORG, "web"), True)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(slow="consumer_kinds_present"),
+        [API, "web", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.causes == ["deadline", "deployment_unknown"]
+    assert block.unread_members == ["mobile"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: mobile"
+
+
 async def test_callers_leg_reads_a_forty_member_group_past_member_sixteen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
