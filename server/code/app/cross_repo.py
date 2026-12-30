@@ -235,7 +235,13 @@ async def _leg(
             _answer(repo, org, ns, members, targets, hunks, files), CROSS_REPO_DEADLINE_S
         )
     except (TimeoutError, BackendTimeoutError):
-        block = _unanswered(members, "cross_repo_deadline", _PAST_DEADLINE, CAUSE_DEADLINE)
+        unread = _unread_members(org, ns, members)
+        note = (
+            f"{_PAST_DEADLINE}; unread members: {', '.join(unread)}" if unread else _PAST_DEADLINE
+        )
+        block = _unanswered(
+            members, "cross_repo_deadline", note, CAUSE_DEADLINE, unread_members=unread
+        )
     except Exception as e:  # the cross-repository leg must not fail the in-repo answer
         # the not-searched check notes nothing in the answer: this is its only trace
         logger.debug("cross-repository leg failed: %s", e, exc_info=True)
@@ -327,8 +333,25 @@ async def idl_targets(
     return placed, len(paths) > MAX_TARGETS
 
 
+def _unread_members(org: str, ns: str, members: Sequence[str]) -> list[str]:
+    """The other members of `members` not read when a grouped leg hit its deadline, in
+    group order: other indexed repositories when configured, else every member other than
+    `ns`."""
+    if not members:
+        return []
+    entries = _repositories(org, members)
+    if entries:
+        return list(_others(ns, members, entries))
+    return [m for m in members if m != ns]
+
+
 def _unanswered(
-    members: Sequence[str], effect: str, note: str, *causes: str, error: object = ""
+    members: Sequence[str],
+    effect: str,
+    note: str,
+    *causes: str,
+    error: object = "",
+    unread_members: Sequence[str] = (),
 ) -> CrossRepoBlock | None:
     """The block of a grouped leg that did not answer, the request noting `effect`; None
     for the not-searched check, which the caller did not ask for."""
@@ -340,6 +363,7 @@ def _unanswered(
         per_member={},
         truncated=False,
         causes=[*causes, CAUSE_DEPLOYMENT_UNKNOWN],
+        unread_members=list(unread_members),
         note=note,
     )
 

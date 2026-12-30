@@ -7998,13 +7998,14 @@ type CredentialsListOutput struct {
 
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock struct {
-	Rows      []CrossRepoRow   `json:"rows"`
-	PerMember map[string]int64 `json:"per_member"`
-	Truncated bool             `json:"truncated"`
-	Epistemic *string          `json:"epistemic,omitempty"`
-	Causes    []string         `json:"causes"`
-	Keys      *int64           `json:"keys,omitempty"`
-	Note      *string          `json:"note,omitempty"`
+	Rows          []CrossRepoRow   `json:"rows"`
+	PerMember     map[string]int64 `json:"per_member"`
+	Truncated     bool             `json:"truncated"`
+	Epistemic     *string          `json:"epistemic,omitempty"`
+	Causes        []string         `json:"causes"`
+	Keys          *int64           `json:"keys,omitempty"`
+	UnreadMembers *[]string        `json:"unread_members,omitempty"`
+	Note          *string          `json:"note,omitempty"`
 }
 
 // CrossRepoRow is a model used by Loom operations.

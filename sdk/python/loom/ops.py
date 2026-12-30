@@ -13015,6 +13015,7 @@ class CrossRepoBlock(TypedDict, total=False):
     epistemic: NotRequired[Literal["lower_bound"]]
     causes: Required[list[str]]
     keys: NotRequired[int]
+    unread_members: NotRequired[list[str]]
     note: NotRequired[str]
 
 

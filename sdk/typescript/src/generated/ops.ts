@@ -1612,6 +1612,7 @@ export interface CrossRepoBlock {
   epistemic?: "lower_bound";
   causes: string[];
   keys?: number;
+  unread_members?: string[];
   note?: string;
 }
 

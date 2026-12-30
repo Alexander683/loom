@@ -22443,6 +22443,8 @@ pub struct CrossRepoBlock {
     pub causes: Vec<String>,
     #[serde(default = "default_cross_repo_block_keys")]
     pub keys: Integer,
+    #[serde(default = "default_cross_repo_block_unread_members")]
+    pub unread_members: Vec<String>,
     #[serde(default = "default_cross_repo_block_note")]
     pub note: String,
 }

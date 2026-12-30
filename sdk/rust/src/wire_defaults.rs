@@ -4021,6 +4021,9 @@ fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
 fn default_cross_repo_block_keys() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_cross_repo_block_unread_members() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_cross_repo_block_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }

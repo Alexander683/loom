@@ -1605,9 +1605,44 @@ async def test_past_its_deadline_the_leg_answers_the_deadline_marker(
     block, env = await _merged(_orders_repo(slow="match_contract_keys"), [API, "web"], [GET_ORDER])
     assert block is not None and block.rows == []
     assert block.causes == ["deadline", "deployment_unknown"]
-    assert block.note == "the cross-repository leg ran past its deadline"
+    assert block.unread_members == ["web"]
+    assert block.note == "the cross-repository leg ran past its deadline; unread members: web"
     assert "code_index: cross_repo_deadline" in degradations.current()
     assert env.epistemic == "exact"
+
+
+async def test_past_its_deadline_the_leg_names_other_repositories_in_group_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(
+        _orders_repo(slow="match_contract_keys"),
+        [API, "web", "orders-fork", "mobile"],
+        [GET_ORDER],
+    )
+    assert block is not None
+    assert block.unread_members == ["web", "mobile"]
+    assert (
+        block.note == "the cross-repository leg ran past its deadline; unread members: web, mobile"
+    )
+
+
+async def test_callers_leg_reads_a_forty_member_group_past_member_sixteen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = [API, *(f"svc-{i:02d}" for i in range(1, 40))]
+    entries = {m: (f"acme/{m}", f"github.com/acme/{m}") for m in members}
+    monkeypatch.setattr(cross_repo, "_repositories", lambda org, ms: {m: entries[m] for m in ms})
+    repo = _Repo(
+        facets=[_route("app/orders.py", 9, "GET /v1/orders/{}")],
+        matched=[_site("svc-35", "src/client.ts", 42)],
+        site_chunks=[_chunk("src/client.ts", 42, ["await fetch('/v1/orders/1')"], ns="svc-35")],
+    )
+    block, env = await _merged(repo, members, [GET_ORDER])
+    assert block is not None and env.epistemic == "lower_bound"
+    assert len(block.per_member) == 39 and block.per_member["svc-35"] == 1
+    assert [(r.namespace, r.site) for r in block.rows] == [("svc-35", "src/client.ts:42")]
 
 
 async def test_a_failed_read_answers_deployment_unknown_and_notes_it() -> None:
