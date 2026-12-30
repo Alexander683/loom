@@ -495,6 +495,9 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -731,6 +734,11 @@ _INSTEAD: dict[str, str] = {
     "org.set_model_calls": person_decision(
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
         "the CLI's `loom call` with this operation",
     ),
     "content.screen_terms.set": person_decision(

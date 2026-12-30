@@ -500,6 +500,15 @@ author. Each part carries its own `closed`. `interrupted` marks an episode a wri
 off before it recorded the mark's state; a later state of the section holds. Code
 details are redacted as on every read.
 
+A labelled document's marks are kept with it in the namespace's derived shadow, so a
+person's kept version and the shared one each show the anchors, open marks and edges
+stored under the name that holds it
+([labels](../architecture/labels.md#reading-a-shadow)). The history of a document
+stored in the shadow lists its open marks alone, since the shadow can also hold, at the
+same address, the closed episodes of a document you cannot read. When a labelled write
+moved the document there from the namespace, its history also lists the episodes it
+left in the namespace.
+
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
 
@@ -1324,6 +1333,8 @@ text when their stored text matches, hidden passages included.
 The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
 `finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
 the documents left out. A report of one document lists only that document's sections.
+A person's kept version of a document and the shared one are compared apart, never with
+each other, and a place names their address.
 `skipped` also says when more than 2,000 sections were candidates or more than 10,000
 texts are each in several documents; the count is then a floor.
 

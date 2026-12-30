@@ -356,6 +356,10 @@ class MemoryGetOutput(
     # The caller's own namespace, on a private note of theirs that answers for a key the
     # namespace asked holds no row of; left out of any other answer.
     namespace: str = Field(default="", exclude_if=operator.not_)
+    # `per_item` on a decision mined from a per-item source of the namespace asked: only
+    # the people the list of the item it governs from admits read it. Left out of any
+    # other answer.
+    access: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and what it may leave out: the past-time block on an answer
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
@@ -906,6 +910,10 @@ class MemorySetInput(
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: `_label` is a stored row's label the write carries as it is
+    # (memory.move's source's), whose outcome over a version that carries items is kept
+    # as it was, or the write refused (`labels.with_revised_items`).
+    _label_carried: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
@@ -1260,10 +1268,11 @@ class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     # Only records written at or after this time; unset, the last 30 days.
     since: datetime | None = None
     # Retired memories per page, 1 to 200 (default 50). A record's entries are never split
-    # across pages, so a page can hold more; under a narrowed read scope it can hold fewer,
-    # even none, with `next_cursor` set.
+    # across pages, so a page can hold more; it holds fewer only on the last page, or with
+    # `next_cursor` set when its read reached its bound.
     limit: int = Field(default=50, ge=1, le=200)
-    # The `next_cursor` of the previous page; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `since` and filters as that
+    # page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
     cursor: str | None = None
 
 
@@ -1466,6 +1475,15 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     limit: int = Field(default=100, ge=1, le=1000)
     # Page offset for paginated browsing (recency sort). Rows [offset, offset+limit).
     offset: int = Field(default=0, ge=0)
+    # With `include_per_item: true`, where a recency list of the present folds the
+    # namespace's per-item decisions in, newest first, beside the namespace's own rows: ''
+    # on a first page, then the `next_mirror_cursor` of the page before, sent with the same
+    # filters by the same caller. Unset folds none in: in a namespace with per-item
+    # sources, the answer then names `mirror_cursor` in `applied` with reason
+    # `per_item_not_folded`. Without the option, a list whose `applied` counts the per-item
+    # content it leaves out counts the decisions from the same place. Ignored by any other
+    # list.
+    mirror_cursor: str | None = Field(default=None, max_length=4096)
     # The two counts (`total`, `today`) and the
     # namespace version, no rows — for a caller that shows a number (the
     # Setup page's namespace total). Hidden from the MCP listing.
@@ -1578,9 +1596,13 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # — a poll that learns "nothing moved" reads the namespace's newest version and
     # loads the request's label scope, and reads once more for a request that reads
     # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
-    # kept sets first and is refused where a `kept_only` list is. A full answer
-    # reads the version twice, before its rows and after them. A first page
-    # still carries the caller's private notes, which the version leaves out.
+    # kept sets in place of the namespace's newest version and is refused where a
+    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
+    # never answers `unchanged`: the rows it matches change with no write to the
+    # namespace. A full answer reads the version twice, before its rows and after
+    # them. A first page still carries the caller's private notes, which the version
+    # leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
@@ -1635,6 +1657,10 @@ class _MemoryListEntry(
         return _project_fields(data, self._projection)
 
     memory_key: str
+    # `per_item` on a decision mined from a per-item source of the namespace: only the
+    # people the list of the item it governs from admits read it. Left out on every other
+    # entry.
+    access: str = Field(default="", exclude_if=operator.not_)
     # The row's id, as memory.get answers it: what knowledge.list `deleted_only` names in
     # `decisions_restorable_ids`. "" where the list does not read it (a list at another
     # time that serves no value).
@@ -1707,7 +1733,8 @@ class _MemoryListEntry(
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
-    # A high row comes with no value, no hash and no entities: read it by key.
+    # A high row comes with no value, no hash and no entities, and a high decision with
+    # no people fields and no check flags: read it by key.
     value_truncated: bool = False
     content_sha256: str = ""
     char_limit: int | None = None
@@ -1770,8 +1797,16 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # row or a row's listed version was gone before its value was read. Such a row's key
     # was written again, or erased, while the page was read.
     rows_read: int = 0
+    # With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the
+    # namespace's per-item decisions in from, beside its `offset`. A page whose read of
+    # them stopped at its size and holds one you are admitted to is cut before the
+    # namespace's rows older than the last one read, so it may hold fewer entries than
+    # `limit` with `truncated` true. Left out when the list folds none in.
+    next_mirror_cursor: str | None = Field(default=None, exclude_if=lambda c: c is None)
     # Total rows matching this scope (ignores `limit`), so callers can show
-    # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts.
+    # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. It counts the
+    # namespace's own rows: a per-item decision a page folds in with `mirror_cursor` is
+    # not among them.
     total: int = 0
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
@@ -1873,14 +1908,25 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
     # With a time field: withhold a version whose world start its writer did not state.
     stated_dates_only: bool = False
-    # True answers a 'high' row without its value or hash, and audits no sensitive read.
+    # True answers a 'high' row without its value or hash, a 'high' decision also without
+    # its people, check flags and quoted words, and audits no sensitive read.
     omit_high_value: bool = False
     # True also answers the decision's review records, oldest first, with a correction's
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True requests the current decision's editable text if you can correct it. Off by default.
+    include_review_text: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # True also answers `entity_types`, as on memory.get. Unlisted on MCP.
     with_entity_types: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class DecisionReviewText(BaseModel):
+    """The current text a reviewer can correct. The row already carries its people."""
+
+    outcome: Annotated[str, CONTENT]
+    reasoning: Annotated[str, CONTENT]
+    alternatives: Annotated[list[str], CONTENT]
 
 
 class MemoryGetByIdOutput(
@@ -1922,9 +1968,16 @@ class MemoryGetByIdOutput(
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
+    # With include_review_text, the active record's text when the row still states it
+    # and the caller may correct it. Omitted with a withheld value.
+    review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""
+    # `per_item` on a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names its collection. Left
+    # out of any other answer.
+    access: str = Field(default="", exclude_if=operator.not_)
     agent: str = ""
     user_id: str = ""
     session_id: str = ""
@@ -2441,14 +2494,14 @@ class MemoryRedactOutput(BaseModel):
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
     redacted_at: datetime | None = None
-    # The cached answers (the model response cache and code.ask's) whose window or quoted
-    # memory keys held the redacted key, a profile key the redact reached or a shared
-    # copy's key, deleted with it: the stored text that quoted the value. A profile key is
-    # shared by every user's profile, so its rows are deleted across the org.
+    # The cached answers of the memory's own namespace (the model response cache's and
+    # code.ask's) that listed the redacted key, a profile key the redact reached or a
+    # shared copy's key, deleted with it. One of another namespace that listed the key is
+    # deleted too and not counted.
     cache_rows_deleted: int = 0
-    # Stored `memory.ask` precedents that quoted the redacted key, a profile key the
-    # redact reached or a shared copy's key, deleted with it, across the org for a
-    # profile key.
+    # The stored `memory.ask` precedents of the memory's own namespace that listed the
+    # redacted key, a profile key the redact reached or a shared copy's key, deleted with
+    # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
     # redacted versions they were written with: records, not rows. 0 for any other memory

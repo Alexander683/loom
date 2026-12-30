@@ -29,7 +29,8 @@ from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.live_chunks import RETIREMENTS_CARRIED_MIGRATION
-from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
+from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION, MAIL_TERMS_MIGRATION
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
     COMPARE_ASKS_MIGRATION,
@@ -653,6 +654,17 @@ def test_the_journal_files() -> None:
         "519_decision_scope_gate.sql",
         "520_chunk_retirements_under_chunk_labels.sql",
         "521_org_owner_email.sql",
+        "522_content_batch_logs_ttl.sql",
+        "523_evidence_import_user.sql",
+        "524_evidence_import_keys.sql",
+        "525_mail_terms_gate.sql",
+        "526_mail_upload_gate.sql",
+        "527_org_public_grants.sql",
+        "528_knowledge_source_card_acl_columns.sql",
+        "529_content_org_lists.sql",
+        "530_org_owner_claim_opens_at.sql",
+        "531_project_lesson_routing_gate.sql",
+        "532_org_delete_schedule.sql",
     ]
 
 
@@ -689,6 +701,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
+    assert (MIGRATIONS / f"{MAIL_TERMS_MIGRATION}_mail_terms_gate.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
@@ -704,6 +717,7 @@ def test_the_gate_constants_name_their_files() -> None:
     # An embedding rebuild waits for the fleet at the migration it carries retirements from.
     carried = f"{RETIREMENTS_CARRIED_MIGRATION}_chunk_retirements_under_chunk_labels.sql"
     assert (MIGRATIONS / carried).is_file()
+    assert (MIGRATIONS / f"{MAIL_UPLOAD_MIGRATION}_mail_upload_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
