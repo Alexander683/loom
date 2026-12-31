@@ -144,7 +144,9 @@ describe("creating a group", () => {
     const user = userEvent.setup();
     open({ repos: many });
     await user.type(nameField(), "everything");
-    for (const r of many) await user.click(box(`${r.repo} @ main`));
+    const branches = screen.getAllByRole("checkbox", { name: /^acme\/s\d+ @ main$/ });
+    expect(branches).toHaveLength(65);
+    for (const branch of branches) await user.click(branch);
     expect(screen.getByText("65 of 64 chosen")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create group" })).toHaveAccessibleDescription(
       "A group holds at most 64 branches; 65 are chosen.",
