@@ -119,9 +119,8 @@ def _gate_top_sim(gated: list[Any]) -> float | None:
 
 def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
     """Mark every served row whose un-boosted similarity is below the abstain threshold the
-    response's gate used. The gate reads the first row of `gate_order`; a k=30 window carries
-    a tail the gate never looked at, and a caller who wants "abstain means abstain" per row
-    reads this flag.
+    response's gate used. A single hit can clear the gate while others in the same window
+    fall below the threshold. The flag lets the caller judge those rows individually.
     Rows without a cosine (tier rows, derived / computed evidence, record-plane lexical rows)
     are left unset. Returns how many rows were flagged."""
     if abstain_threshold <= 0.0 or not hits:
