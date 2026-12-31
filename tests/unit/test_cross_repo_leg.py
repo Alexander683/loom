@@ -1665,6 +1665,35 @@ async def test_past_its_deadline_in_coverage_names_only_uncached_members(
     assert block.note == "the cross-repository leg ran past its deadline; unread members: mobile"
 
 
+@pytest.mark.parametrize("cached", [True, False])
+async def test_a_coverage_timeout_names_the_members_queried_even_if_the_cache_changes(
+    monkeypatch: pytest.MonkeyPatch, cached: bool
+) -> None:
+    repo = _orders_repo(slow="consumer_kinds_present")
+    match = repo.match_contract_keys
+    key = (ORG, "web")
+    if cached:
+        cross_repo._COVERAGE.put(key, True)
+
+    async def match_while_cache_changes(
+        org: str, members: list[str], keys: list[str]
+    ) -> list[dict[str, Any]]:
+        if cached:
+            cross_repo._COVERAGE.pop(key)
+        else:
+            cross_repo._COVERAGE.put(key, True)
+        return await match(org, members, keys)
+
+    monkeypatch.setattr(repo, "match_contract_keys", match_while_cache_changes)
+    monkeypatch.setattr(cross_repo, "CROSS_REPO_DEADLINE_S", 0.05)
+    degradations.begin()
+    block, _ = await _merged(repo, [API, "web", "mobile"], [GET_ORDER])
+    assert block is not None and "deadline" in block.causes
+    assert repo.called("consumer_kinds_present") == [
+        ("consumer_kinds_present", tuple(block.unread_members))
+    ]
+
+
 async def test_callers_leg_reads_a_forty_member_group_past_member_sixteen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

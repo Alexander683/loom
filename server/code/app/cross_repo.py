@@ -738,10 +738,9 @@ def _others(
     return {m: entries[m][0] for m in members if m != ns and m in entries and entries[m][1] != own}
 
 
-async def _covered(repo: CodeRepo, org: str, members: Sequence[str]) -> set[str]:
+async def _covered(repo: CodeRepo, org: str, have: dict[str, bool | None]) -> set[str]:
     """The members holding any call, reference or import row, each answer cached: a
     member found holding none for `_UNCOVERED_TTL_S` only."""
-    have = {m: _COVERAGE.get((org, m)) for m in members}
     unknown = [m for m, v in have.items() if v is None]
     if unknown:
         with shared_work():
@@ -779,7 +778,9 @@ async def _lookup_and_coverage(
     """Run the contract match and coverage reads together while narrowing `pending` to the
     members that still await a result if one read finishes before the deadline."""
     need_match = set(others)
-    need_cov = {m for m in others if _COVERAGE.get((org, m)) is None}
+    # A concurrent fill or eviction must not change which members the deadline names.
+    have = {m: _COVERAGE.get((org, m)) for m in others}
+    need_cov = {m for m, v in have.items() if v is None}
 
     def _sync_pending() -> None:
         if pending is not None:
@@ -793,7 +794,7 @@ async def _lookup_and_coverage(
         return rows
 
     async def _cov() -> set[str]:
-        present = await _covered(repo, org, list(others))
+        present = await _covered(repo, org, have)
         need_cov.clear()
         _sync_pending()
         return present
