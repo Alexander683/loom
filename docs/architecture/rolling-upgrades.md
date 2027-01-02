@@ -41318,6 +41318,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_sql_views_item_work_marked.py` and `tests/unit/test_catalog_costs.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1509. **A backport read keeps the newest release branches its caller reads, and the code
+      ops name no branch or trunk hidden from the caller** (no migration, no setting, no
+      stored column, no wire field; `backport.branches_in_reach`,
+      `search_fanout.listed_skips`, `CodeBackportGapsRepo.namespace_stats`,
+      `CodeBackportGapsRepo.fix_stamps`, `first_build._readable_holders`,
+      `agent_use._activity`, `workers.backport_gaps.refresh_namespace`). With no
+      `branches` named, N's
+      `code.backport_gap` and `code.backport_gaps` ask reach of the 64 newest configured
+      release branches (`backport.PASS_BRANCHES`) before they keep eight; N-1 keeps the
+      eight newest configured branches before it asks reach, so it covers fewer when one
+      of them is unreadable. N's nightly `code_backport_gaps` pass computes each fix on
+      those 64, eight named a read, where N-1's computes the eight newest configured: a
+      pass N-1 runs leaves an older branch an N report lists without this pass's rows, and
+      N answers `stale` for it, as N does for any branch it lists whose newest row is older
+      than two intervals or that has none. N's pass counts a fix settled only by its rows
+      on the branches it computes, so it computes again a fix N-1 settled on fewer; N-1
+      counts every row of the fix. A release branch older than the 64 newest configured is
+      neither computed nor listed; named, it serves the rows earlier passes left, `stale`
+      once they are older than two intervals. N's `code.backport_gap`,
+      `code.backport_gaps` (`skipped_branches`), `code.blame_range`
+      (`legs.ledger.skipped`) and `code.branch.diff` (`overlaps_skipped`, and `truncated`
+      as it counts them) name an unreadable namespace only where `code.repos` lists it to
+      the caller and, under an `audience`, the audience reads it; N-1 names every
+      unreadable one. N's `code.backport_gaps` reads `computed`
+      and `stale` from the rows of the branches it covers, where N-1 reads them from every
+      row of the trunk. N's `code.first_build` leaves out of `containing_namespaces`,
+      `nearest_namespace` and `containing_branches` a branch that only namespaces you
+      cannot read index, and does not count it toward a merged commit; N-1 counts and
+      names it. N's `code.agent_use` and `code.agent_sessions` read the activity of a scope
+      within its readable namespaces, a statement per 1,000 of them, where N-1 reads every
+      repository's of the org for the readable scope or a scope past 1,000 namespaces, so
+      only N-1 can answer `SCOPE_TOO_LARGE` for activity the caller cannot read. The same
+      call can be answered differently by N-1 and N. A call is answered by the build of
+      the replica it reaches, so each holds for every call once every replica runs N, and
+      a rollback needs no step. `tests/unit/test_code_backport_gap.py`,
+      `tests/unit/test_code_backport_gaps.py`,
+      `tests/unit/test_branch_fanout_skips_unreadable.py`,
+      `tests/unit/test_code_blame_range.py`, `tests/unit/test_code_branch_diff.py`,
+      `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
