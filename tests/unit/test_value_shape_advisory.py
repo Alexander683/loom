@@ -245,3 +245,25 @@ def test_bulk_response_attaches_non_searchable_and_shape_advisories_and_count() 
     )
     assert clean_out.advisories_count == 0
     assert "advisories_count" not in clean_out.model_dump(mode="json")
+
+
+def test_append_batch_skips_episodic_not_searchable_advisory() -> None:
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+    from server.memory.app.bulk_rows import _BulkWriteState, _Step
+    from server.memory.app.bulk_set import _bulk_output
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+
+    entry = _BulkSetEntry(memory_key="turn-1", value="USER: hello", memory_type="episodic")
+    state = _BulkWriteState(strict_append=True)
+    res = _BulkSetResult(memory_key="turn-1", version=1, memory_id="m0")
+    state.results.append(res)
+    state.steps.append(_Step(result=res, entry=entry, row={"memory_type": "episodic", "tags": []}))
+    out = _bulk_output(
+        MemoryBulkSetInput(org="t", namespace="n", agent="a", entries=[entry]),
+        state,
+        BulkVerdictPlan(),
+        {},
+    )
+    assert out.written[0].advisories == []
+    assert out.advisories_count == 0
+    assert "advisories_count" not in out.model_dump(mode="json")

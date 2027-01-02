@@ -1170,14 +1170,15 @@ def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) ->
 def advise_entries(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
     """Attach the same per-entry value-shape and non-searchable advisories that `memory.set`
     returns, using each entry's resolved memory type (e.g. after procedural retyping).
-    Refused entries earn none."""
+    Refused entries earn none; `memory.append_batch` (`state.strict_append`) skips the
+    non-searchable advisory because episodic rows are its purpose."""
     settled_type = {id(step.result): str(step.row["memory_type"]) for step in state.steps}
     for entry, result in zip(entries, state.results, strict=True):
         if is_refused(result):
             continue
         memory_type = settled_type.get(id(result), entry.memory_type)
         advice = value_shape_advisories(entry.value, memory_type)
-        if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
+        if not state.strict_append and (unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type)):
             advice.append(unsearchable)
         for line in advice:
             if line not in result.advisories:
