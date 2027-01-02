@@ -41233,6 +41233,91 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1508. **A per-item source's re-derivation calls and its source worker's calls of its turn
+      book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
+      migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
+      on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
+      assigned with mirrored access, and on its replay, and MCP refuses `commit`, `renew`
+      and `stored` inside a multi-entry batch; `Operation.sent_alone`,
+      `source_worker_turns._booked_to`, `source_worker_turns._given_back_untold`,
+      `decision_rederive._source`, `decision_rederive._call`, `gates.idempotency_check`,
+      `mining.ITEM_WORK_OPERATIONS`, `source_names.spend_kept`,
+      `source_names.rederive_kept`, `sources.registered_in`, `sources.judged_by_id`,
+      `cost._source_cut`, `cost_store.namespaces_worked`, `cost_store.sources_rederived`,
+      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the source
+      worker that proves a turn of a source whose copies live in its namespace's mirror (a
+      claim that takes its turn lease, whichever source's turn the claim then answers,
+      `stored`, `put`, `put_batch`, `put_identities`, `commit`, `renew`) from the proof on:
+      its row is a marked request's, in `agent_events_private`, naming no source, and the
+      rest of the request keeps its log lines, metrics and spans out of shared sinks. So
+      does a file sent to `POST /v1/knowledge.upload` with the turn's claim, a route that
+      writes no ledger row, from the proof on rather than from its copy's landing in the
+      mirror. N-1 marks only such a source's upload whose copy lands in the mirror and a
+      `put_batch` sent once the mirror exists, and writes its other calls as ordinary rows
+      in `agent_events` booked to the source, with their latency, their reads and the size
+      of their answers. A marked request's row is a required write
+      (`request_tail.defer_required`), so each call N newly marks waits on its row's write
+      and answers an error when the write fails, though what it wrote has landed (a commit's
+      turn state), where N-1 queues an ordinary row and answers. N's claim that started a
+      turn gives its turn lease and budget share back when its response ends undelivered
+      (that write failed, the status is not 2xx, or the server cancelled the response),
+      where N-1's holds them until the lease lapses; a dropped connection and a handler
+      error the MCP tool channel answers with status 200 read as delivered, so under both
+      builds such a claim holds them until they lapse. In an MCP batch of more than one
+      entry N refuses every `commit`, `renew` and `stored` before it runs
+      (`Operation.sent_alone`), as both builds refuse a claim and the uploads, since N may
+      mark any of them once it proves a per-item source's turn and withholds a marked
+      entry's result in a batch; N-1 runs them there and answers. The source worker sends
+      each over HTTP, one call per request. N replays a stored answer that carries
+      `mirrored` as a marked request, where N-1 books the replay as an ordinary row naming
+      no source. N books the re-derivation worker's call as a marked worker row
+      (`cost_event.write_marked_cost_event_for`) booked to a per-item source, mirrored or
+      observed, whenever one of the sources it reads is one, and a call that reads uploads
+      alone to the uploads of the first upload's namespace; N-1 books an ordinary row to the
+      first registered source it reads, or to no source. Both builds read a marked row as
+      any other: the roll-up folds it as marked spend, the SQL surface's views and the event
+      reads mask its work, and the budget and the cap read both streams alike. N's
+      `cost.summary` gives the rows of a decision mining run, a re-derivation's call and a
+      source worker's call of a turn booked to a per-item source, to an id the registry does
+      not hold as that namespace's source, or to no source (a claim that started no turn
+      among them), marked or not, only to an org admin of the org on a token it uses itself
+      and to complete namespace-day totals. Any other summary reads all nine operations from
+      the events beside the roll-up and keeps the rows booked to a source its namespace's
+      registry holds, active or removed, whose counts are shown, or to the namespace's
+      uploads, and the re-derivation rows, booked in the decision's namespace to a source of
+      its documents' namespace, by their source wherever it is registered, after a read of
+      the sources the window's re-derivation rows book to. An org-wide summary whose scope
+      lists no namespaces first reads which namespaces those operations' rows are in. Each
+      sends one statement to that registry whatever the window holds, for no namespace too,
+      so it fails while the registry cannot be read. N-1 leaves out at most the mining rows
+      (rule 1493), so it shows a viewer the other eight operations' ordinary rows of such a
+      source, and a claim that started no turn, which N leaves out. N's catalogue card
+      counts none of the nine operations' rows booked to a per-item source, where N-1 counts
+      at least the other eight's (rule 1493). N's source worker answers carry `mirrored`,
+      which the source worker and the SDK's push session read past. While both builds serve,
+      the same viewer can be shown these rows by N-1 and not by N, and their spend in
+      complete totals by both. Where the ledger's retention is set
+      (`retention_agent_events_days`), N's viewer summary counts the nine operations' rows,
+      a source worker's `put` and a namespace's uploads' mining included, only for the days
+      the ledger keeps, where an org admin's summary reads them from the roll-up, as N-1's
+      does all but the mining rows (rule 1493). The SQL surface's views show the ordinary
+      rows whole until they leave the 31 days, and a viewer's `unpriced_ops` in
+      `cost.budget_status` counts an ordinary re-derivation row with an unpriced call for
+      the 24 hours it stays in the window. A rollback needs no step: N-1 reads N's marked
+      rows as marked spend, and books ordinary rows again. This replaces what rule 1493 says
+      of a summary that leaves marked rows out: N's `cost.summary` reads the registry's
+      sources of its namespaces (`cost._source_cut` and `source_names.spend_kept`, which
+      replace `cost._mining_cut` and `source_names.spend_withheld`) and reads that
+      operation's rows from the events in a leg of its own.
+      `tests/unit/test_cost_summary_item_work_withheld.py`,
+      `tests/unit/test_cost_summary_mining_withheld.py`,
+      `tests/unit/test_decision_rederive.py`, `tests/unit/test_source_worker_mirrored.py`,
+      `tests/unit/test_source_worker_identities.py`,
+      `tests/unit/test_idempotency_transport.py`,
+      `tests/unit/test_http_idempotency_after_auth.py`,
+      `tests/unit/test_sql_views_item_work_marked.py` and `tests/unit/test_catalog_costs.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
