@@ -189,9 +189,12 @@ class RequestWork:
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
     # The handler answered a read-only preview without writing (`note_unkept_answer`),
-    # so `post_handler_rows` skips storing a replay answer while preserving keyed replay
-    # for calls of the same op that do write.
+    # so `post_handler_rows` stores a body-less preview marker instead of the answer
+    # listing, keeping retries read-only while preserving keyed replay for applied writes.
     answer_unkept: bool = False
+    # The call's idempotency key already returned a read-only preview (`gates.idempotency_check`),
+    # so the handler must keep this retry read-only even if live state has since changed.
+    preview_replay: bool = False
     # How the call's idempotency key answered it (`idempotency.note`): `replayed` (the
     # stored answer), `committed` (rebuilt from what an earlier send committed) or
     # `refused` (the store did not answer); "" for none.
@@ -1028,11 +1031,13 @@ def replayed() -> bool:
 
 
 def note_unkept_answer() -> None:
-    """Ask `post_handler_rows` not to store this call's answer in the replay cache.
+    """Ask `post_handler_rows` to store a body-less preview marker instead of this call's
+    answer in the replay cache.
 
     Used when a handler decides from live state to return an unapplied preview rather
     than write (such as `code.repo.set_access` widening to `public` without a preview
-    hash), so retries run again without dropping keyed replay for applied writes."""
+    hash), so retries stay read-only without storing a preview listing or dropping keyed
+    replay for applied writes."""
     bag = _current.get()
     if bag is not None:
         bag.answer_unkept = True
@@ -1041,6 +1046,19 @@ def note_unkept_answer() -> None:
 def answer_unkept() -> bool:
     bag = _current.get()
     return bag is not None and bag.answer_unkept
+
+
+def note_preview_replay() -> None:
+    """Note that this call's idempotency key previously returned a read-only preview, so
+    the handler must stay read-only on this retry."""
+    bag = _current.get()
+    if bag is not None:
+        bag.preview_replay = True
+
+
+def preview_replay() -> bool:
+    bag = _current.get()
+    return bag is not None and bag.preview_replay
 
 
 def note_writer(rule: str, kind: str) -> None:

@@ -3518,10 +3518,11 @@ async def _set_audience(input: Any, cfg: Any) -> CodeRepoSetAccessOutput:
         except ClassificationUnavailable as e:
             raise _classification_unread() from e
         counted = None
-        if input.dry_run or change.widens_to_public:
+        preview_replay = request_work.preview_replay()
+        if input.dry_run or change.widens_to_public or preview_replay:
             grants = await _live_grants(cfg.org, cfg.namespace)
             digest = repo_audience.preview_hash(cfg.org, cfg.namespace, change, grants)
-            previews = input.dry_run or not input.preview_sha256
+            previews = input.dry_run or preview_replay or not input.preview_sha256
             if not previews:
                 # a stale hash is refused before anything is counted
                 repo_audience.require_confirmed(input.preview_sha256, digest)

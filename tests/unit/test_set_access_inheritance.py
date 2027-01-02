@@ -2489,11 +2489,13 @@ def test_no_key_is_named_preview_hash() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_keyed_audience_retry_keeps_retained_public_write_and_skips_first_public_preview(
     world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a keyed first-`public` preview stores a replay answer, or when a keyed
-    edit that retains `public` fails to store its replay answer and a later retry undoes a
+    """Fails when a keyed first-`public` preview stores its listing or becomes a write on
+    retry after an intervening edit makes the repository `public`, or when a keyed edit
+    that retains `public` fails to store its replay answer and a later retry undoes a
     subsequent audience edit."""
     from server.core import idempotency
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2541,6 +2543,8 @@ async def test_keyed_audience_retry_keeps_retained_public_write_and_skips_first_
         inp = CodeRepoSetAccessInput(org=ORG, namespace=TRUNK, audience_grants=grants)
         with request_work.bind(request_work.RequestWork()):
             replay = await gates.idempotency_check(op, None, target, key, inp, transport="http")
+            if replay.conflict:
+                return replay, {}
             if replay.hit is not None:
                 return replay, replay.hit.body
             out = await h.handle_code_repo_set_access(inp)
@@ -2561,16 +2565,33 @@ async def test_keyed_audience_retry_keeps_retained_public_write_and_skips_first_
             )
             return replay, body
 
-    # 1. First-public preview: handler returns a preview without writing and skips storing
-    # a replay answer, so retrying the same key runs the handler again.
+    # 1. First-public preview: handler returns a preview without writing and stores only a
+    # body-less preview marker (no listing/counts), so retrying the same key runs again as
+    # a preview — even after an intervening edit makes the repository `public`.
     audiences.store(TRUNK, ["group:one"])
     r1, b1 = await send("k-first-public", ["public", "group:two"])
     assert r1.hit is None and b1["audience_preview"] is not None
     assert audiences.rows[TRUNK]["audience_grants"] == ["group:one"]
-    assert stored == {}
+    assert len(stored) == 1
+    ((_, marker),) = stored.values()
+    assert marker.body == {} and idempotency.is_preview_only(marker)
+
     r2, b2 = await send("k-first-public", ["public", "group:two"])
     assert r2.hit is None and b2["audience_preview"] is not None
-    assert stored == {}
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:one"]
+
+    # Intervening edit makes the repository public with `group:three`; retrying the
+    # preview key stays read-only and does not overwrite `group:three` with `group:two`.
+    audiences.store(TRUNK, ["public", "group:three"])
+    r_after, b_after = await send("k-first-public", ["public", "group:two"])
+    assert r_after.hit is None and not r_after.conflict
+    assert b_after["audience_preview"] is not None
+    assert b_after["audience_grants"] == ["group:three", "public"]
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:three", "public"]
+
+    # Reusing the preview key with different arguments still reports a conflict.
+    r_conflict, _ = await send("k-first-public", ["public", "group:four"])
+    assert r_conflict.conflict
 
     # 2. Retained-public write: `public` is already stored, so no preview is returned, the
     # write is applied and stored under the key, and retrying after a later edit replays
@@ -2579,7 +2600,7 @@ async def test_keyed_audience_retry_keeps_retained_public_write_and_skips_first_
     r3, b3 = await send("k-retained", ["public", "group:two"])
     assert r3.hit is None and b3["audience_preview"] is None
     assert audiences.rows[TRUNK]["audience_grants"] == ["group:two", "public"]
-    assert len(stored) == 1
+    assert len(stored) == 2
 
     r4, b4 = await send("k-next-edit", ["public", "group:three"])
     assert r4.hit is None and b4["audience_preview"] is None
