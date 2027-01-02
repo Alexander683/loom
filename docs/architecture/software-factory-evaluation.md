@@ -47,22 +47,21 @@ the flag, coding sessions have no dollar cap.
 attempt and each blind judgment, the controller stops the run when the spend so far
 plus one more at the $3.60 planning figure could pass that amount. The spend so far is
 metered setup and Loom spend, reservations in flight, and each finished attempt's and
-judgment's reported cost; one whose cost is unknown counts at the planning figure. The
-check bounds only what it sees:
+judgment's reported cost; an unreported solver or judgment cost counts at the planning
+figure. The check bounds only what it sees:
 
 - The last attempt or judgment it admits can pass the amount by what it costs over
   $3.60. `--attempt-budget-usd` limits only the solver session's share of that.
-- An attempt or judgment whose cost goes unreported counts at $3.60, whatever it cost.
+- An unreported solver or judgment cost can be more than the $3.60 it counts at; an
+  attempt's Loom requests are metered beside it.
 - Setup spend before the first attempt is metered but not checked.
 
-The launcher refuses an amount below $3.60, which admits no attempt. For the run to
-reach its end, the amount must hold the setup spend plus the plan's attempts and blind
-judgments (`blind_judges.requests` in `plan`) at $3.60 each. A stopped run exits with
-status 3 and does not resume: `resume` refuses its unfinished live phase. The
-corrections study stops between attempts with its own repeat rule.
+The launcher refuses an amount below $3.60, which admits no attempt. A stopped run
+exits with status 3 and does not resume: `resume` refuses its unfinished live phase.
+The corrections study stops before each attempt with its own repeat rule.
 
 A primary run writes its totals to `spending-summary.json` in the output directory
-before any provider request, at the start of the live job and after each attempt and
+before any paid request, at the start of the live job and after each attempt and
 judgment. The launching user can read that file, while the study folder beside it
 stays the controller's alone, so an operator can watch the spend during the run.
 
