@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
-from .arms import EFFICIENCY_TARGET, PRIMARY, judge_enabled, schedule_arms
+from .arms import EFFICIENCY_TARGET, FAILED_VIEW, PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 from .source import reporting_identity
 
@@ -23,6 +23,7 @@ METRICS = [
     {"key": "agent_seconds", "title": "Agent time", "kind": "time"},
     {"key": "agent_test_runs", "title": "Test runs by the agent", "kind": "count"},
     {"key": "loom_tool_calls", "title": "Loom tool calls", "kind": "count"},
+    {"key": "loom_hook_chars", "title": "Hook-added Loom characters", "kind": "count"},
     {"key": "loom_source_chars_main", "title": "Loom body characters", "kind": "count"},
     {"key": "loom_match_chars_main", "title": "Loom line-match characters", "kind": "count"},
     {"key": "loom_context_chars_main", "title": "Loom grep context characters", "kind": "count"},
@@ -91,7 +92,8 @@ def chart_data(protocol, entries, views_manifest):
         if slot["arm"] not in arms:
             continue
         result = observed.get(slot["order"])
-        view = views_manifest.get("views", {}).get(slot["arm"], {})
+        failed = result is not None and result.get("failed_treatment") is True
+        view = views_manifest.get("views", {}).get(FAILED_VIEW if failed else slot["arm"], {})
         row = {
             "order": slot["order"],
             "task": slot["task_id"],
@@ -106,8 +108,9 @@ def chart_data(protocol, entries, views_manifest):
             "url": None,
         }
         if result is not None:
+            # A failed treatment is no result: it is charted as an error, not counted.
             row.update(
-                state="complete" if result.get("harbor_reward_valid") else "error",
+                state="complete" if result.get("harbor_reward_valid") and not failed else "error",
                 resolved=(
                     result.get("resolved") is True and result.get("harbor_reward_valid") is True
                 ),
@@ -118,6 +121,7 @@ def chart_data(protocol, entries, views_manifest):
                 generation_cost_source=result.get("generation_cost_source"),
                 solver_token_source=result.get("solver_token_source"),
                 budget_stopped=result.get("budget_stopped"),
+                failed_treatment=failed,
                 loom_provider_cost=number(result.get("loom_provider_cost_usd")),
                 agent_seconds=number(result.get("agent_time_s")),
                 **{
@@ -130,6 +134,7 @@ def chart_data(protocol, entries, views_manifest):
                         "full_suite_regressions",
                         "agent_test_runs",
                         "loom_tool_calls",
+                        "loom_hook_chars",
                         "loom_source_chars_main",
                         "loom_match_chars_main",
                         "loom_context_chars_main",
@@ -168,7 +173,10 @@ def chart_data(protocol, entries, views_manifest):
     paired = paired_orders(rows, arms)
     for row in rows:
         row["comparison_included"] = row["order"] in paired
-    complete = len(observed) == len(protocol["schedule"])
+    # A failed treatment is no result, so a run that holds one is not complete.
+    complete = len(observed) == len(protocol["schedule"]) and not any(
+        result.get("failed_treatment") is True for result in observed.values()
+    )
     evaluation_complete = complete and views_manifest.get("evaluation_complete", complete)
     fairness_verified = views_manifest.get("fairness_verified")
     cache_verified = views_manifest.get("prompt_cache_verified")

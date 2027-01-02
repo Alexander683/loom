@@ -16,7 +16,7 @@ from statistics import fmean
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid5
 
-from .arms import PRIMARY, judge_enabled, schedule_arms
+from .arms import FAILED_VIEW, PRIMARY, judge_enabled, schedule_arms
 from .cohorts import comparison_cohorts
 
 PRIMARY_VIEWS = {name: "no-loom" if name == "baseline" else name for name in PRIMARY}
@@ -98,6 +98,7 @@ def _settings(protocol):
         )
     base_url = settings.get("viewer_base_url", "http://127.0.0.1:8080").rstrip("/")
     names = {arm: prefix + name for arm, name in PRIMARY_VIEWS.items()}
+    names[FAILED_VIEW] = prefix + FAILED_VIEW
     return output, jobs, base_url, names
 
 
@@ -226,7 +227,12 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
     source_id = UUID(source_result["id"])
     jobs.mkdir(parents=True, exist_ok=True)
     copied, views = 0, {}
-    for arm, slots in groups.items():
+    # A failed treatment's trial goes to a view of its own, so no arm's view holds it.
+    failed = sorted(o for o, e in observed.items() if e["result"].get("failed_treatment") is True)
+    held = {arm: [s for s in slots if s["order"] not in failed] for arm, slots in groups.items()}
+    if failed:
+        held[FAILED_VIEW] = [protocol["schedule"][order] for order in failed]
+    for arm, slots in held.items():
         name = names[arm]
         destination = jobs / name
         owner = {
@@ -390,7 +396,9 @@ def _model_response_table(usage, trace):
 
 
 def _summary(slots, observed):
-    records = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
+    ran = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
+    # A failed treatment is counted, never totalled: it tested no treatment.
+    records = [r for r in ran if r.get("failed_treatment") is not True]
     costs = [r.get("generation_cost_usd") for r in records]
     complete = len(records) == len(slots)
     resolved = sum(r["resolved"] for r in records)
@@ -399,7 +407,7 @@ def _summary(slots, observed):
     return {
         "expected": len(slots),
         "observed": len(records),
-        "pending": len(slots) - len(records),
+        "pending": len(slots) - len(ran),
         "resolved": resolved,
         "success_rate": resolved / len(slots) if complete and slots else None,
         "infrastructure_errors": sum(not r.get("harbor_reward_valid", False) for r in records),
@@ -423,6 +431,9 @@ def _summary(slots, observed):
         "agent_test_requests": _known_sum(records, "agent_test_requests"),
         "agent_test_runs": _known_sum(records, "agent_test_runs"),
         "loom_tool_calls": _known_sum(records, "loom_tool_calls"),
+        "loom_hook_chars": _known_sum(records, "loom_hook_chars"),
+        "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
+        "failed_treatments": len(ran) - len(records),
         "memory_rows_written": _known_sum(records, "memory_rows_written"),
         "full_suite_regressions": _known_sum(records, "full_suite_regressions"),
         "judge_fixed": _known_sum(records, "judge_fixed"),
@@ -466,6 +477,51 @@ def _table(arms):
     return "\n".join(lines) + "\n"
 
 
+def _engagement_table(arms):
+    """Each arm's Loom use: tool calls and the context the plugin's hooks added."""
+    lines = [
+        "| Arm | Loom tool calls | Hook-added Loom text (characters) "
+        "| Attempts with no Loom use | Failed treatments |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    notes = []
+    for arm, info in arms.items():
+        lines.append(
+            f"| {PRIMARY[arm].label} | {_number(info['loom_tool_calls'], 0)} "
+            f"| {_number(info['loom_hook_chars'], 0)} | {info['no_loom_use']} "
+            f"| {info['failed_treatments']} |"
+        )
+        if PRIMARY[arm].mode == "baseline":
+            continue
+        if info["failed_treatments"]:
+            notes.append(
+                f"{info['failed_treatments']} {PRIMARY[arm].label} attempt(s) show no loaded "
+                "Loom plugin: failed treatments, not results."
+            )
+        if info["observed"] and info["no_loom_use"] == info["observed"]:
+            notes.append(
+                f"{PRIMARY[arm].label} used no Loom in any attempt, so it says nothing about "
+                "Loom, whatever its reward."
+            )
+    return "\n".join(lines) + "\n" + "".join(f"\n{note}\n" for note in notes)
+
+
+def _hook_context_section(record):
+    """What the plugin's hooks added to one attempt: each injection's event, size, and
+    the memory keys and code paths it named."""
+    found = record.get("loom_hook_context")
+    if found is None:
+        return "Hook-added Loom context: unknown (no session transcript).\n\n"
+    if not found:
+        return "Hook-added Loom context: none.\n\n"
+    lines = ["| Hook event | Characters | Memory keys | Code paths |", "| --- | ---: | --- | --- |"]
+    for item in found:
+        keys = ", ".join(f"`{key}`" for key in item["memory_keys"]) or "—"
+        paths = ", ".join(f"`{path}`" for path in item["code_paths"]) or "—"
+        lines.append(f"| {item['event']} | {item['chars']} | {keys} | {paths} |")
+    return "### Hook-added Loom context\n\n" + "\n".join(lines) + "\n\n"
+
+
 def generate_reports(
     protocol, entries, *, job_name="live", fairness_verified=None, loom_source_verified=None
 ):
@@ -503,7 +559,7 @@ def _generate(
     slots_by_order = {slot["order"]: slot for slot in schedule}
     if len(slots_by_order) != len(schedule):
         raise ValueError("Duplicate schedule slots")
-    observed = {}
+    observed, failed = {}, 0
     for entry in entries:
         order = entry["order"]
         if order not in slots_by_order or order in observed:
@@ -528,11 +584,14 @@ def _generate(
         start, finish = (datetime.fromisoformat(raw[key]) for key in ("started_at", "finished_at"))
         record["native_duration_s"] = (finish - start).total_seconds()
         observed[order] = {"order": order, "result": record}
+        failed += record.get("failed_treatment") is True
+    # Complete means every scheduled attempt is a result; a failed treatment is none.
+    complete = len(observed) == len(schedule) and not failed
     groups = _groups(schedule)
     native = _native_views(protocol, observed, groups, jobs, names, job_name)
     url = base + "/compare?" + urlencode([("job", names[arm]) for arm in groups])
     links = {"comparison": url, "native_time": url + "&color=time"}
-    if len(observed) == len(schedule) and all(
+    if complete and all(
         entry["result"].get("generation_cost_usd") is not None for entry in observed.values()
     ):
         links["cost"] = url + "&color=cost"
@@ -547,8 +606,8 @@ def _generate(
         "loom_source_verified": loom_source_verified,
         "prompt_cache_isolation": protocol.get("prompt_cache_isolation"),
         "prompt_cache_verified": study_cache_verified(protocol, entries),
-        "complete": len(observed) == len(schedule),
-        "evaluation_complete": len(observed) == len(schedule)
+        "complete": complete,
+        "evaluation_complete": complete
         and (output / "provider-costs.json").exists()
         and (not judge_enabled(protocol) or (output / "judgements/summary.json").exists()),
         "report": str(output / "reports" / "comparison.json"),
@@ -561,7 +620,8 @@ def _generate(
     for slot in schedule:
         order = slot["order"]
         entry = observed.get(order)
-        view_name = names[slot["arm"]]
+        failed_treatment = entry is not None and entry["result"].get("failed_treatment") is True
+        view_name = names[FAILED_VIEW if failed_treatment else slot["arm"]]
         item = {**slot, "state": "observed" if entry else "pending", "metrics": None, "links": {}}
         model_responses = ""
         if entry:
@@ -626,6 +686,11 @@ def _generate(
                     "Loom provider cost (USD) "
                     f"{_number(record.get('loom_provider_cost_usd'), 7)}.\n\n"
                 )
+                if record.get("failed_treatment") is True:
+                    text += (
+                        "This Loom attempt shows no loaded Loom plugin: a failed treatment, "
+                        "not a result.\n\n"
+                    )
                 if record.get("budget_stopped") is True:
                     text += (
                         "The per-attempt budget cap ended this session; its session token totals "
@@ -635,6 +700,7 @@ def _generate(
                     " · ".join(f"[{key}]({value})" for key, value in item["links"].items()) + "\n"
                 )
                 text += _trace_table(record)
+                text += _hook_context_section(record)
                 text += model_responses
             else:
                 text += "No measured result yet. Cost, time and success remain unknown.\n"
@@ -714,7 +780,7 @@ def _generate(
         "schema_version": 1,
         "not_new_executions": True,
         "model_requests": 0,
-        "complete": len(observed) == len(schedule),
+        "complete": complete,
         "expected_attempts": len(schedule),
         "observed_attempts": len(observed),
         "fairness_verified": fairness_verified,
@@ -755,6 +821,11 @@ def _generate(
         "Historical issues and authored experiments are reported separately. "
         "Native Harbor comparison links include all scenarios.\n\n"
     )
+    if failed:
+        text += (
+            f"Failed treatments (no loaded Loom plugin): {failed}; the arm tables do not "
+            "count them as observed.\n\n"
+        )
     if fairness_verified is False:
         text += "Trial configuration failed the fairness audit.\n\n"
     if loom_source_verified is False:
@@ -772,18 +843,20 @@ def _generate(
     if not report["blind_judge"]:
         text += "The blind judge was off: hidden tests alone grade the attempts.\n\n"
     text += _table(primary) + "\n"
-    text += " · ".join(f"[{key}]({value})" for key, value in links.items())
+    text += (
+        report["timing"]
+        + "\n\nCost uses Claude Code session totals. Spend per verified solve includes "
+        "spend on attempts that failed or could not be graded; failed treatments are left "
+        "out. Provider cache reads and writes are recorded as observed.\n\n"
+    )
+    text += " · ".join(f"[{key}]({value})" for key, value in links.items()) + "\n\n"
+    text += "## Loom engagement\n\n" + _engagement_table(primary).rstrip("\n")
     for family, cohort in cohort_reports.items():
         if family != cohorts["default"]:
             text += "\n\n## " + cohort["label"] + "\n\n"
-            text += _table(cohort["arms"])
-    text += (
-        "\n\n"
-        + report["timing"]
-        + "\n\nCost uses Claude Code session totals. Spend per verified solve includes "
-        "spend on failed attempts. Provider cache reads and writes are recorded as observed.\n"
-    )
-    text += "\n" + "\n".join(f"- [{task}]({path})" for task, path in scenario_links)
+            text += _table(cohort["arms"]).rstrip("\n")
+    text += "\n\n## Scenarios\n\n"
+    text += "\n".join(f"- [{task}]({path})" for task, path in scenario_links)
     _atomic(report_dir / "COMPARISON.md", text)
     _atomic(
         output / "reporting-manifest.json",

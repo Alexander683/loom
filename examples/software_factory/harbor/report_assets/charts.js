@@ -204,7 +204,7 @@ function issuesTable(rows, plannedRows) {
         completed.length ? `${completed.filter((x) => x.resolved === true).length} / ${completed.length}` : empty,
         "numeric",
       );
-      if (errors) cell.append(node("small", `${errors} not graded`));
+      if (errors) cell.append(node("small", `${errors} not counted`));
       row.append(cell);
     }
     body.append(row);
@@ -321,9 +321,11 @@ function attemptsTable(rows) {
           ? "Ended by budget cap"
           : "Completed"
         : row.state === "error"
-          ? "Error / not graded"
+          ? row.failed_treatment
+            ? "Failed treatment, not counted"
+            : "Error / not graded"
           : "Not run",
-      row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : "Not graded",
+      row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : row.failed_treatment ? "Not counted" : "Not graded",
       row.comparison_included ? "Matched" : "Awaiting matching arms",
     ])
       item.append(node("td", text));
@@ -406,6 +408,7 @@ function render() {
     "This includes unmatched attempts; the comparison table uses matched attempts only. Setup and judging are separate.";
   attemptsTable(rows);
   const stopped = data.attempts.filter((row) => row.budget_stopped === true).length;
+  const failed = data.attempts.filter((row) => row.failed_treatment === true).length;
   const group = data.cohorts.groups[byId("cohort").value];
   byId("study-disclosure").textContent = [
     data.study_role ? `Study role: ${data.study_role}.` : "",
@@ -417,13 +420,14 @@ function render() {
       ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`
       : "",
     stopped ? `The per-attempt budget cap ended ${stopped} coding session(s).` : "",
+    failed ? `${failed} Loom attempt(s) show no loaded Loom plugin: failed treatments, not results.` : "",
     ...Object.values(data.memory_treatment || {}),
     `${group.task_ids.length} distinct issues; repeats are not additional issues.`,
   ]
     .filter(Boolean)
     .join("\n\n");
   byId("notes").textContent =
-    "Cost uses Claude Code session totals, including failed attempts. Setup and judging costs are separate. " +
+    "Cost uses Claude Code session totals, including attempts that failed hidden tests. Setup and judging costs are separate. " +
     (data.blind_judge === false
       ? "No blind judge ran; hidden tests alone grade the attempts. "
       : "Blind judgments are separate from hidden tests and remain unknown until measured. ") +

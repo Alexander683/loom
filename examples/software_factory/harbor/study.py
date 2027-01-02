@@ -520,6 +520,13 @@ def result_record(slot: dict, raw: dict, folder: Path, *, task_kind: str, model_
         **observed,
     }
     result["model_selected_loom_requests"] = result.get("loom_tool_calls")
+    # A Loom attempt whose session shows no loaded plugin, including one whose session
+    # never started, tested no treatment: it is a failed treatment, never a result.
+    result["failed_treatment"] = (
+        agent == "claude-code"
+        and slot["mode"] != "baseline"
+        and result.get("loom_plugin_loaded") is not True
+    )
     if slot["mode"] == "baseline" or agent == "oracle":
         if result.get("loom_tool_calls") not in (0, None):
             raise PermissionError("No-Loom or qualification agent called Loom")
@@ -599,8 +606,10 @@ def enrich_evaluations(protocol, entries, job_name):
             result["judge_fixed"] = judged["judge_fixed"]
 
 
-def arm_summary(records: list[dict]) -> dict:
-    """Total one arm's observed attempts for summary.json."""
+def arm_summary(ran: list[dict]) -> dict:
+    """Total one arm's observed attempts for summary.json; a failed treatment is counted,
+    never totalled."""
+    records = [r for r in ran if r.get("failed_treatment") is not True]
     costs = [r.get("generation_cost_usd") for r in records]
     return {
         "attempts": len(records),
@@ -610,6 +619,9 @@ def arm_summary(records: list[dict]) -> dict:
         "mean_end_to_end_s": fmean(r["end_to_end_s"] for r in records) if records else None,
         "generation_cost_usd": sum(costs) if records and None not in costs else None,
         "model_selected_loom_calls": known_total(records, "model_selected_loom_requests"),
+        "failed_treatments": len(ran) - len(records),
+        "no_loom_use": sum(r.get("no_loom_use") is True for r in records),
+        "loom_hook_chars": known_total(records, "loom_hook_chars"),
         **{
             key: known_total(records, key)
             for key in (
@@ -633,6 +645,27 @@ def arm_summary(records: list[dict]) -> dict:
         },
         "unknown_loom_counts": sum(r.get("loom_physical_requests") is None for r in records),
     }
+
+
+TREATMENT_STOP = "A Loom attempt showed no loaded Loom plugin"
+
+
+class TreatmentFailed(RuntimeError):
+    """The live run ends at the first Loom attempt that showed no loaded plugin: it fails
+    the fairness audit's plugin row and the study replays no attempt, so no later attempt
+    can make the run qualify."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def check_treatment(output: Path) -> None:
+    """Before each live attempt and cache wait, and after the last attempt: stop once an
+    attempt was a failed treatment (a baseline attempt never is one)."""
+    entries = read(output / "live-attempts.json")
+    if any(entry["result"].get("failed_treatment") is True for entry in entries):
+        raise TreatmentFailed(TREATMENT_STOP)
 
 
 def write_attempts(path: Path, protocol: dict, entries: list[dict]) -> None:
@@ -659,6 +692,12 @@ def write_attempts(path: Path, protocol: dict, entries: list[dict]) -> None:
         "agent_test_runs",
         "tool_total_requests",
         "loom_tool_calls",
+        "loom_plugin_loaded",
+        "loom_primer_delivered",
+        "loom_hook_injections",
+        "loom_hook_chars",
+        "no_loom_use",
+        "failed_treatment",
         "memory_rows_written",
         "full_suite_regressions",
         "judge_fixed",
@@ -803,7 +842,9 @@ async def run(
     publish=None,
 ):
     """Run one job's trials. In the live job, `spend_check` runs before each attempt and
-    blind judgment and may stop the run; `publish` runs at the start and after each."""
+    blind judgment and may stop the run; a failed treatment stops it before the next
+    attempt or cache wait, or after the last attempt. `publish` runs at the start and
+    after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -839,6 +880,9 @@ async def run(
             if meter.blocked:
                 raise PermissionError("Unsettled provider billing stops the cohort")
             meter.set_phase(f"{kind}:{order}")
+        # A failed treatment stops the run first: no larger cap would let it qualify.
+        if kind == "live":
+            check_treatment(output)
         if spend_check:
             spend_check()
         if not next_orders or order != next_orders.pop(0):
@@ -925,6 +969,7 @@ async def run(
         if workspaces and next_orders:
             workspaces[next_orders[0]].activate()
         if wait_for_cache and next_orders:
+            check_treatment(output)
             if spend_check:
                 # Stop before waiting out the cache for an attempt the cap refuses.
                 spend_check()
@@ -952,6 +997,8 @@ async def run(
         await job.run()
     summary = export(protocol, kind)
     if kind == "live":
+        # A failed treatment on the last attempt has no next attempt to stop before.
+        check_treatment(output)
         costs = await asyncio.to_thread(
             audit_provider_costs, protocol, read(output / "live-attempts.json")
         )

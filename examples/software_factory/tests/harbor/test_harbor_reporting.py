@@ -356,6 +356,107 @@ class HarborReporting(unittest.TestCase):
         self.assertIs(charts["blind_judge"], False)
         self.assertNotIn("judge_fixed", [metric["key"] for metric in charts["metrics"]])
 
+    def test_loom_engagement_is_reported_per_arm_and_per_attempt(self):
+        cohort = ("baseline", "loom-scip", "loom-scip-memory")
+        self.build(cohort)
+        self.add(27)
+        context = [
+            {
+                "event": "PostToolUse",
+                "chars": 40,
+                "memory_keys": ["flask-memory/project/pitfall/a"],
+                "code_paths": ["src/flask/app.py"],
+            }
+        ]
+        for entry in self.entries:
+            result = entry["result"]
+            loom = result["arm"] != "baseline"
+            result.update(
+                loom_tool_calls=0,
+                loom_hook_chars=40 if result["arm"] == "loom-scip" else 0,
+                loom_hook_context=context if result["arm"] == "loom-scip" else [],
+                no_loom_use=result["arm"] != "loom-scip",
+                failed_treatment=loom and entry["order"] == 2,
+            )
+        # Attempt 3 left no session transcript.
+        next(e for e in self.entries if e["order"] == 3)["result"]["loom_hook_context"] = None
+        report = generate_reports(self.protocol, self.entries)
+        arms = report["primary_arms"]
+        self.assertEqual(arms["loom-scip"]["loom_hook_chars"], 360)
+        # The failed treatment is counted, and left out of every total and rate.
+        memory = arms["loom-scip-memory"]
+        self.assertEqual((memory["observed"], memory["pending"]), (8, 0))
+        self.assertEqual((memory["no_loom_use"], memory["failed_treatments"]), (8, 1))
+        self.assertIsNone(memory["success_rate"])
+        # Its trial sits in a Harbor view of its own, which the comparison does not name:
+        # Harbor's comparison and task pages average every trial a view holds.
+        views = report["native_views"]["views"]
+        arm_view, failed_view = views["loom-scip-memory"], views["failed-treatments"]
+        self.assertEqual((arm_view["expected"], arm_view["observed"]), (8, 8))
+        self.assertEqual((failed_view["expected"], failed_view["observed"]), (1, 1))
+        failed = next(e["result"] for e in self.entries if e["order"] == 2)
+        trial = Path(failed["harbor_trial"]).name
+        self.assertFalse((self.root / "jobs" / arm_view["job_name"] / trial).exists())
+        self.assertTrue((self.root / "jobs" / failed_view["job_name"] / trial).exists())
+        counted = [
+            e["result"]["generation_cost_usd"]
+            for e in self.entries
+            if e["result"]["arm"] == "loom-scip-memory" and e["order"] != 2
+        ]
+        view = read(self.root / "jobs" / arm_view["job_name"] / "result.json")
+        self.assertAlmostEqual(view["stats"]["cost_usd"], sum(counted))
+        self.assertNotIn(failed_view["job_name"], report["links"]["comparison"])
+        self.assertNotIn("cost", report["links"])
+        links = read(self.root / "reports/attempts/attempt-02.json")["links"]
+        self.assertIn("trajectory", links)
+        for key in ("native_job", "trajectory"):
+            self.assertIn("/" + failed_view["job_name"] + "/", links[key] + "/")
+        self.assertIs(report["complete"], False)
+        self.assertIs(read(self.root / "reporting-manifest.json")["evaluation_complete"], False)
+        comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("27/27 attempts observed across 3 distinct scenarios.", comparison)
+        self.assertIn(
+            "Failed treatments (no loaded Loom plugin): 1; the arm tables do not count them "
+            "as observed.",
+            comparison,
+        )
+        self.assertIn("| Loom + SCIP + historical memory | 8 / 9 |", comparison)
+        self.assertIn("## Loom engagement", comparison)
+        # The notes on the arm table sit under it, and the scenarios have their own heading.
+        self.assertLess(comparison.index("Cost uses"), comparison.index("## Loom engagement"))
+        self.assertIn("## Scenarios\n\n- [scenario-a]", comparison)
+        self.assertIn("| Loom + SCIP | 0 | 360 | 0 | 0 |", comparison)
+        self.assertIn(
+            "1 Loom + SCIP + historical memory attempt(s) show no loaded Loom plugin: "
+            "failed treatments, not results.",
+            comparison,
+        )
+        self.assertIn(
+            "Loom + SCIP + historical memory used no Loom in any attempt, so it says nothing "
+            "about Loom, whatever its reward.",
+            comparison,
+        )
+        self.assertNotIn("No Loom used no Loom", comparison)
+        pages = self.root / "reports/attempts"
+        page = (pages / "attempt-01.md").read_text()
+        self.assertIn("### Hook-added Loom context", page)
+        self.assertIn(
+            "| PostToolUse | 40 | `flask-memory/project/pitfall/a` | `src/flask/app.py` |", page
+        )
+        self.assertIn("Hook-added Loom context: none.", (pages / "attempt-00.md").read_text())
+        self.assertIn(
+            "Hook-added Loom context: unknown (no session transcript).",
+            (pages / "attempt-03.md").read_text(),
+        )
+        self.assertIn("a failed treatment, not a result", (pages / "attempt-02.md").read_text())
+        charts = read(self.root / "reports/charts.json")
+        self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])
+        rows = [row for row in charts["attempts"] if row["failed_treatment"]]
+        self.assertEqual([(row["order"], row["state"]) for row in rows], [(2, "error")])
+        self.assertIn("/jobs/" + failed_view["job_name"] + "/trials/", rows[0]["url"])
+        # Every attempt ran, but the failed treatment leaves the run partial, not judging.
+        self.assertEqual((charts["complete"], charts["run_status"]), (False, "partial"))
+
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)
         report = generate_reports(self.protocol, self.entries)

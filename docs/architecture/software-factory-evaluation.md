@@ -140,6 +140,29 @@ cache usage in native prompt totals; reporting does not add cache tokens twice.
 Explicit test commands are observable in shell calls; tests hidden inside scripts
 are not classified as test runs.
 
+Each attempt also reports what the plugin's hooks added to its session, from the
+session transcripts Harbor keeps under `agent/sessions`. Claude Code records a hook's
+JSON `additionalContext` on any event, and plain output at SessionStart and
+UserPromptSubmit, where it adds that output to the context; plain output of a tool
+hook never reaches the model and is not counted. Per hook event the attempt reports
+the injections and their characters, and for each injection the memory keys its item
+lines cite and the repository files it names. The transcripts hold no token count per
+injection, and none is estimated. An attempt with no Loom tool call and no hook-added
+text is no Loom use; a Loom arm whose every attempt is no Loom use is reported as
+uninformative about Loom, whatever its reward.
+
+A Loom attempt whose session shows no loaded plugin, including one whose session never
+started, is a failed treatment, not a result. The paired analysis lists it apart and
+computes no contrast while one stands; the reports, summaries and charts count it but
+leave it out of every result total, rate and mean, its trial goes to a derived Harbor
+view of its own that no comparison names, a public bundle marks it and is not complete,
+and its spend shows in its own attempt rows and the run's spending summary. One failed
+treatment also fails the fairness audit's plugin row, and the primary study replays no
+attempt, so no later attempt can make the run qualify: before the next attempt, before a
+cache wait, or, after the last attempt, before the audits, the live run stops once a
+Loom attempt was a failed treatment. It exits with status 3 and the reason, as a spend
+stop does, and does not resume.
+
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope
 semantics and cost. Initialization events do not stand in for selected tool
@@ -217,8 +240,9 @@ order does not change with the arms; the analysis keeps only the contrasts whose
 two arms ran. The corrections study's series also runs the five tasks the profile
 adds for it. Each round runs the run's arms for each issue in a fixed order,
 serially and without Harbor retries, so arm position is not randomized.
-Every failure remains included. Repeats do not create independent issues, and
-three issues do not establish a general result across repositories.
+Every failure remains included, except a failed treatment, which is counted apart
+(above). Repeats do not create independent issues, and three issues do not establish
+a general result across repositories.
 
 Native results stay immutable. Derived Harbor views align matching issue/repeat
 rows across arms and record the original identifiers and source hashes. Reports

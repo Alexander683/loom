@@ -335,7 +335,10 @@ def export_public(protocol, output: Path, *, require_complete=False):
         audit_provider_costs(protocol, derived)
     enrich_evaluations(protocol, derived, "live")
     entries = derived
-    complete = len(entries) == len(protocol["schedule"])
+    # A failed treatment is no result, so a run holding one is not complete.
+    complete = len(entries) == len(protocol["schedule"]) and not any(
+        entry["result"]["failed_treatment"] for entry in entries
+    )
     if require_complete and not complete:
         raise PermissionError("Native cohort is incomplete")
     metadata = public_metadata(protocol["public_reproduction"])
@@ -364,12 +367,14 @@ def export_public(protocol, output: Path, *, require_complete=False):
                 judge_fixed=result.get("judge_fixed"),
                 harbor_reward_valid=result.get("harbor_reward_valid"),
                 budget_stopped=result.get("budget_stopped"),
+                failed_treatment=result["failed_treatment"],
                 generation_cost_source=result.get("generation_cost_source"),
                 solver_token_source=result.get("solver_token_source"),
                 loom_connection_at_start=result.get("loom_connection_at_start"),
                 loom_plugin_loaded=result.get("loom_plugin_loaded"),
                 loom_code_skill_loaded=result.get("loom_code_skill_loaded"),
                 loom_memory_skill_loaded=result.get("loom_memory_skill_loaded"),
+                loom_primer_delivered=result.get("loom_primer_delivered"),
             )
             trial = Path(result["harbor_trial"])
             for name in (
